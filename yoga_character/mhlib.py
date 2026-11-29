@@ -1158,13 +1158,14 @@ def make_curve_bangs(body, rig, n=3000, seed=3):
         if surf(x0, z0) is None: continue
         pts = []; ok = True
         # 1) from the root on top of the head forward to the hairline, riding above the combed-back hair
-        root_deg = rnd.uniform(52, 78); xr = x0 * rnd.uniform(0.80, 0.92); top_lift = rnd.uniform(0.010, 0.014)
+        root_deg = rnd.uniform(52, 78); xr = x0 * rnd.uniform(0.80, 0.92); top_lift = rnd.uniform(0.008, 0.012)
+        join_lift = rnd.uniform(0.004, 0.007)                 # eases down toward the forehead: no visor-like ridge
         z_join = None
         for k in range(over):
             u = k / (over - 1); deg = root_deg + (20.0 - root_deg) * u
             hit, d = scalp(xr + (x0 - xr) * u, deg)
             if hit is None: ok = False; break
-            lift = 0.003 + (top_lift - 0.003) * min(1.0, u * 2.5)
+            lift = 0.003 + (top_lift - 0.003) * min(1.0, u * 2.5) if u < 0.5 else top_lift + (join_lift - top_lift) * (u - 0.5) * 2
             q = hit + d * lift; pts.append((q.x, q.y, q.z)); z_join = q.z
         if not ok or z_join is None or z_join <= tip + 0.02: continue
         # 2) down the forehead to the brows
@@ -1176,7 +1177,7 @@ def make_curve_bangs(body, rig, n=3000, seed=3):
             z = z_join - L * t + 0.004 * t ** 3 * (abs(x) / half)                  # tips flick up slightly at the sides
             y = surf(x, z)
             if y is None: ok = False; break
-            y -= 0.0018 + 0.0035 * math.sin(min(t * 1.6, 1.0) * math.pi / 2) + 0.0015 * t ** 3 + top_lift * (1 - t) ** 3
+            y -= 0.0018 + 0.0035 * math.sin(min(t * 1.6, 1.0) * math.pi / 2) + 0.0015 * t ** 3 + join_lift * (1 - t) ** 2
             pts.append((x, y, z))
         if not ok: continue
         sizes.append(len(pts)); m_ = len(pts) - 1
