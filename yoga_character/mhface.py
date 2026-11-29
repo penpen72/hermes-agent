@@ -12,19 +12,19 @@ built from the texture itself and from rest-pose vertex masks, so nothing can sm
 import bpy, bmesh, math, os
 from mathutils import Vector
 
-SKIN_TINT = (0.93, 1.00, 1.08)            # linear multiplier on the MakeHuman skin texture (fair, warm like the reference)
+SKIN_TINT = (0.92, 1.03, 1.14)            # linear multiplier on the MakeHuman skin texture (fair, warm like the reference)
 LIP_COLOR = (0.50, 0.13, 0.135)           # linear rose the lips are pulled toward
 LIP_STRENGTH = 0.72
 LIP_ROUGHNESS = 0.30
 SKIN_FLAT = (0.80, 0.48, 0.32)            # mean linear skin tone of the texture's cheeks
-SKIN_EVEN = 0.45                          # how far the face is evened out toward SKIN_FLAT (the texture has baked shading)
+SKIN_EVEN = 0.60                          # how far the face is evened out toward SKIN_FLAT (the texture has baked shading)
 BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.60
 EYE_SHADE_TINT, EYE_SHADE_STRENGTH = (0.92, 0.85, 0.83), 0.55
 LINER_COLOR, LINER_STRENGTH = (0.035, 0.020, 0.014), 1.0     # soft dark-brown line along the upper lashes
 BROW_POWDER_TINT, BROW_POWDER_STRENGTH = (0.62, 0.50, 0.44), 0.45
 GLOSS_DROP = 0.10                         # roughness removed where the skin is naturally shinier
 SKIN_BASE_ROUGHNESS = None                # None keeps the noise-driven roughness from mhlib.realism_materials
-IRIS_HSV = (0.54, 0.85, 1.35)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
+IRIS_HSV = (0.53, 0.85, 1.05)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
 SCLERA_GAIN = (1.32, 1.30, 1.28)
 LOWER_LASH_ALPHA, UPPER_LASH_ALPHA = 0.20, 1.25
 
@@ -155,7 +155,12 @@ def eyeball_material():
     sep = nt.nodes.new("ShaderNodeSeparateColor"); sep.mode = "HSV"; nt.links.new(t.outputs["Color"], sep.inputs[0])
     mr = nt.nodes.new("ShaderNodeMapRange"); mr.clamp = True            # iris = the saturated part of the texture
     mr.inputs[1].default_value = 0.45; mr.inputs[2].default_value = 0.75
-    nt.links.new(sep.outputs[1], mr.inputs[0]); iris = mr.outputs[0]
+    nt.links.new(sep.outputs[1], mr.inputs[0])
+    dark = nt.nodes.new("ShaderNodeMapRange"); dark.clamp = True        # the pupil is black, not saturated: count it as iris too,
+    dark.inputs[1].default_value = 0.30; dark.inputs[2].default_value = 0.12   # or it gets the sclera's sheen and turns grey
+    dark.inputs[3].default_value = 0.0; dark.inputs[4].default_value = 1.0
+    nt.links.new(sep.outputs[2], dark.inputs[0])
+    iris = _math(nt, "MAXIMUM", mr.outputs[0], dark.outputs[0])
     hs = nt.nodes.new("ShaderNodeHueSaturation")
     hs.inputs["Hue"].default_value, hs.inputs["Saturation"].default_value, hs.inputs["Value"].default_value = IRIS_HSV
     nt.links.new(t.outputs["Color"], hs.inputs["Color"])

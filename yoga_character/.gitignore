@@ -34,3 +34,5 @@ __pycache__/
 /shapelab.json
 /sheet_*.png
 /blender_stacks.log
+align_*.png
+crop_*.png
