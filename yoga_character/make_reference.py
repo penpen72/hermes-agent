@@ -16,6 +16,7 @@ POSES = {
   "downdog":   dict(zh="下犬式", view="side", img="kp_downdog_side.png", res=(900, 720), gt="downdog_side_view",
                     keys=["left_elbow", "right_elbow", "left_knee", "right_knee", "left_hip", "right_hip", "left_shoulder", "right_shoulder", "torso_incline"]),
 }
+MISDETECT_DEG = 30      # a key angle this far from the skeleton's exact value means MediaPipe misread the reference render
 TOL = {"default": 15, "left_hip": 20, "right_hip": 20, "left_ankle": 25, "right_ankle": 25, "torso_incline": 12}
 out = {"format": "mediapipe_pose_33", "angle_space": "2d_image",
        "notes": "Angles in degrees, measured in the image plane from MediaPipe pose_landmarks (x*width, y*height). "
@@ -38,8 +39,13 @@ for name, cfg in POSES.items():
             if best is None or e < best[0]: best = (e, a2, sa, sl)
         det2d = best[1]
         if best[2] or best[3]: print("  ", name, "detector swapped", "arms" if best[2] else "", "legs" if best[3] else "")
+        worst = max(cfg["keys"], key=lambda k: abs(det2d[k] - model2d[k]))
+        if abs(det2d[worst] - model2d[worst]) > MISDETECT_DEG:          # a failed detection must never become the target
+            print("  WARNING", name, "detector failed on the reference render (%s off by %.0f deg): using the model's angles"
+                  % (worst, abs(det2d[worst] - model2d[worst])))
+            det2d = None
     out["poses"][name] = {
-        "name_zh": cfg["zh"], "camera_view": cfg["view"],
+        "name_zh": cfg["zh"], "camera_view": cfg["view"], "target_source": "detector" if det2d else "model_truth",
         "key_angles": {k: {"target": round((det2d or model2d)[k], 1), "model_truth": round(model2d[k], 1),
                            "tolerance": TOL.get(k, TOL["default"])} for k in cfg["keys"]},
         "all_angles_model_3d": g["angles_deg"],
