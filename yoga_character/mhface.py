@@ -12,17 +12,21 @@ built from the texture itself and from rest-pose vertex masks, so nothing can sm
 import bpy, bmesh, math, os
 from mathutils import Vector
 
-SKIN_TINT = (1.03, 0.94, 0.90)            # linear multiplier on the MakeHuman skin texture (fair, warm like the reference)
-LIP_COLOR = (0.40, 0.095, 0.105)          # linear rose the lips are pulled toward
-LIP_STRENGTH = 0.65
+SKIN_TINT = (0.93, 1.00, 1.08)            # linear multiplier on the MakeHuman skin texture (fair, warm like the reference)
+LIP_COLOR = (0.50, 0.13, 0.135)           # linear rose the lips are pulled toward
+LIP_STRENGTH = 0.72
 LIP_ROUGHNESS = 0.30
 SKIN_FLAT = (0.80, 0.48, 0.32)            # mean linear skin tone of the texture's cheeks
-SKIN_EVEN = 0.60                          # how far the face is evened out toward SKIN_FLAT (the texture has baked shading)
-BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.50
+SKIN_EVEN = 0.45                          # how far the face is evened out toward SKIN_FLAT (the texture has baked shading)
+BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.60
 EYE_SHADE_TINT, EYE_SHADE_STRENGTH = (0.92, 0.85, 0.83), 0.55
-IRIS_HSV = (0.54, 0.86, 2.0)              # hue shift (0.5 = none), saturation, value applied to the red-brown iris
+LINER_COLOR, LINER_STRENGTH = (0.035, 0.020, 0.014), 1.0     # soft dark-brown line along the upper lashes
+BROW_POWDER_TINT, BROW_POWDER_STRENGTH = (0.62, 0.50, 0.44), 0.45
+GLOSS_DROP = 0.10                         # roughness removed where the skin is naturally shinier
+SKIN_BASE_ROUGHNESS = None                # None keeps the noise-driven roughness from mhlib.realism_materials
+IRIS_HSV = (0.54, 0.85, 1.35)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
 SCLERA_GAIN = (1.32, 1.30, 1.28)
-LOWER_LASH_ALPHA, UPPER_LASH_ALPHA = 0.35, 1.15
+LOWER_LASH_ALPHA, UPPER_LASH_ALPHA = 0.20, 1.25
 
 
 def _principled(m):
@@ -128,6 +132,10 @@ def skin_shading():
     col = _mix(nt, _math(nt, "MULTIPLY", bl.outputs["Fac"], BLUSH_STRENGTH), col, BLUSH_TINT, "MULTIPLY")
     es = nt.nodes.new("ShaderNodeAttribute"); es.attribute_name = "eyeshade"
     col = _mix(nt, _math(nt, "MULTIPLY", es.outputs["Fac"], EYE_SHADE_STRENGTH), col, EYE_SHADE_TINT, "MULTIPLY")
+    bw = nt.nodes.new("ShaderNodeAttribute"); bw.attribute_name = "browzone"
+    col = _mix(nt, _math(nt, "MULTIPLY", bw.outputs["Fac"], BROW_POWDER_STRENGTH), col, BROW_POWDER_TINT, "MULTIPLY")
+    ln = nt.nodes.new("ShaderNodeAttribute"); ln.attribute_name = "lashline"
+    col = _mix(nt, _math(nt, "MULTIPLY", ln.outputs["Fac"], LINER_STRENGTH), col, LINER_COLOR)
     nt.links.new(col, b.inputs["Base Color"])
     rl = b.inputs["Roughness"].links
     rough = rl[0].from_socket if rl else b.inputs["Roughness"].default_value
@@ -135,7 +143,8 @@ def skin_shading():
     nt.links.new(lip, rm.inputs[0]); rm.inputs[3].default_value = LIP_ROUGHNESS
     if isinstance(rough, float): rm.inputs[2].default_value = rough
     else: nt.links.new(rough, rm.inputs[2])
-    nt.links.new(rm.outputs[0], b.inputs["Roughness"])
+    gz = nt.nodes.new("ShaderNodeAttribute"); gz.attribute_name = "gloss"
+    nt.links.new(_math(nt, "SUBTRACT", rm.outputs[0], _math(nt, "MULTIPLY", gz.outputs["Fac"], GLOSS_DROP)), b.inputs["Roughness"])
 
 
 # ------------------------------------------------------------------ eyes
@@ -229,3 +238,105 @@ def mouth_inner(body, rig):
     g = ob.vertex_groups.new(name="head"); g.add(list(range(len(verts))), 1.0, "REPLACE")
     ob.parent = rig; md = ob.modifiers.new("Armature", "ARMATURE"); md.object = rig
     return ob
+
+
+# ------------------------------------------------------------------ brows
+BROW = dict(count=1050, x_in=-0.0150, x_out=0.0188, z=0.0172, rise=0.0020, drop=0.0012, half=0.0034, head_low=0.0018,
+            melanin=0.80, redness=0.30, radius=0.000021)
+
+def _brow_centre(ez, s):
+    """Height of the brow's centre line: nearly straight, a slight rise to 65 %, then a gentle fall to the tail."""
+    return (ez + BROW["z"] + BROW["rise"] * math.sin(math.pi * min(s / 0.65, 1.0) / 2) - BROW["drop"] * max(0.0, (s - 0.62) / 0.38) ** 1.5
+            - BROW["head_low"] * (1 - _smooth(s, 0.0, 0.3)))          # the head's hairs grow upward, so its roots sit lower
+
+def _brow_half(s):
+    if s < 0.5: return BROW["half"] * (0.78 + 0.22 * math.sin(math.pi * min(s / 0.3, 1.0) / 2))
+    return BROW["half"] * (1.0 - 0.80 * ((s - 0.5) / 0.5) ** 1.2)
+
+def make_brows(body, rig, seed=13):
+    """Soft, fairly straight brows drawn as real hairs on the skin (s = 0 at the head near the nose, 1 at the tail).
+    Hairs at the head grow upward, turn sideways along the body and sweep slightly down at the tail; the upper and
+    lower rows lean toward the centre line. Also writes the vertex mask "browzone" for a faint powder under the hairs."""
+    import random, mhlib
+    from mathutils.bvhtree import BVHTree
+    rnd = random.Random(seed); B = BROW
+    F = face_points(body, rig); ez, ex = F["ez"], F["ex"]
+    bm = bmesh.new(); bm.from_mesh(body.data); bvh = BVHTree.FromBMesh(bm); bm.free()
+    def skin(x, z):
+        h = bvh.ray_cast(Vector((x, -1.0, z)), Vector((0, 1, 0)))
+        return (h[0], h[1]) if h[0] is not None else (None, None)
+    pos, rad, sizes = [], [], []
+    for side in (1, -1):
+        made = tries = 0
+        while made < B["count"] and tries < B["count"] * 20:
+            tries += 1
+            s = rnd.random() ** 0.9
+            if s < 0.10 and rnd.random() > 0.35 + 6.5 * s: continue          # the head fades in softly
+            v = max(-1.0, min(1.0, rnd.gauss(0, 0.5)))                         # denser along the centre line
+            x = side * (ex + B["x_in"] + (B["x_out"] - B["x_in"]) * s)
+            z = _brow_centre(ez, s) + v * _brow_half(s)
+            if skin(x, z)[0] is None: continue
+            ang = 60.0 + (16.0 - 60.0) * _smooth(s, 0.0, 0.30) if s < 0.30 else 16.0 + (-6.0 - 16.0) * _smooth(s, 0.45, 1.0)
+            ang += -v * 16.0 * _smooth(s, 0.1, 0.4) + rnd.gauss(0, 7.0)
+            a = math.radians(ang); dx, dz = side * math.cos(a), math.sin(a)
+            L = rnd.uniform(0.0055, 0.0085) * (1.0 - 0.35 * _smooth(s, 0.6, 1.0)) * (0.72 + 0.28 * _smooth(s, 0.0, 0.3)); steps = 5
+            pts = []; qx, qz = x, z
+            for k in range(steps):
+                pk, nk = skin(qx, qz)
+                if pk is None: break
+                pts.append(pk + nk * (0.00025 + 0.0005 * k / (steps - 1)))
+                qx += dx * L / (steps - 1); qz += dz * L / (steps - 1)
+            if len(pts) < 3: continue
+            sizes.append(len(pts))
+            for k, pk in enumerate(pts): pos.extend(pk); rad.append(B["radius"] * (1 - 0.65 * k / (len(pts) - 1)))
+            made += 1
+    ob = mhlib._curves("BrowHairs", sizes, pos, rad, mhlib.hair_bsdf_material("BrowHairMat", melanin=B["melanin"], redness=B["redness"]), rig)
+    me = body.data; _attr(me, "browzone"); bz = me.attributes["browzone"]
+    for vtx in me.vertices:
+        c = vtx.co; s = (abs(c.x) - (ex + B["x_in"])) / (B["x_out"] - B["x_in"]); w = 0.0
+        if -0.1 < s < 1.05 and c.y < F["ey"] + 0.05:
+            sc = min(max(s, 0.0), 1.0); d = (c.z - _brow_centre(ez, sc)) / (_brow_half(sc) * 1.25 + 0.0008)
+            w = math.exp(-d * d) * _smooth(s, -0.1, 0.12) * (1 - _smooth(s, 0.9, 1.05))
+        bz.data[vtx.index].value = w
+    return ob
+
+
+# ------------------------------------------------------------------ eye make-up and skin sheen masks
+def lash_line(body, lash, radius=0.0017):
+    """Vertex mask "lashline": the skin along the upper lid margin, where the upper lashes are rooted."""
+    import mhlib
+    from mathutils import kdtree
+    from mathutils.bvhtree import BVHTree
+    ez, ey = mhlib.eye_level(body); me = body.data
+    bmb = bmesh.new(); bmb.from_mesh(me); bvh = BVHTree.FromBMesh(bmb); bmb.free()
+    bm = bmesh.new(); bm.from_mesh(lash.data)
+    upper = [v.co.copy() for isl in _islands(bm) if sum(v.co.z for v in isl) / len(isl) > ez for v in isl]
+    bm.free()
+    dist = [bvh.find_nearest(c)[3] for c in upper]
+    roots = [c for c, d in zip(upper, dist) if d <= min(dist) + 0.0005]
+    kd = kdtree.KDTree(len(roots))
+    for i, c in enumerate(roots): kd.insert(c, i)
+    kd.balance()
+    _attr(me, "lashline"); ll = me.attributes["lashline"]; n = 0
+    for v in me.vertices:
+        w = 0.0
+        if abs(v.co.z - ez) < 0.02 and v.co.y < ey + 0.03:
+            d = kd.find(v.co)[2]; w = 1.0 - _smooth(d, radius * 0.45, radius); n += w > 0
+        ll.data[v.index].value = w
+    return n
+
+def gloss_zone(body, rig):
+    """Vertex mask "gloss": where skin is naturally shinier (nose bridge and tip, centre of the forehead, top of the cheeks, chin)."""
+    me = body.data; F = face_points(body, rig); ez, ey, ex, nose, mc = F["ez"], F["ey"], F["ex"], F["nose"], F["mouth"]
+    _attr(me, "gloss"); gl = me.attributes["gloss"]
+    for v in me.vertices:
+        c = v.co; g = 0.0
+        if c.y < ey + 0.06 and c.z > mc.z - 0.05:
+            ax = abs(c.x)
+            bridge = math.exp(-(ax / 0.006) ** 2) * _smooth(c.z, nose.z - 0.004, nose.z + 0.006) * (1 - _smooth(c.z, ez + 0.004, ez + 0.016))
+            tip = math.exp(-((c - nose).length / 0.008) ** 2)
+            forehead = 0.6 * math.exp(-((ax / 0.030) ** 2 + ((c.z - (ez + 0.048)) / 0.020) ** 2))
+            cheek = 0.7 * math.exp(-(((ax - ex - 0.012) / 0.014) ** 2 + ((c.z - (ez - 0.024)) / 0.010) ** 2))
+            chin = 0.4 * math.exp(-((ax / 0.012) ** 2 + ((c.z - (mc.z - 0.026)) / 0.010) ** 2))
+            g = max(bridge, tip, forehead, cheek, chin) * _smooth(-v.normal.y, 0.1, 0.5)
+        gl.data[v.index].value = g

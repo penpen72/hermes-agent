@@ -30,3 +30,7 @@ __pycache__/
 /fa_*.png
 /final_run.log
 *.lm.json
+/lab_*.png
+/shapelab.json
+/sheet_*.png
+/blender_stacks.log

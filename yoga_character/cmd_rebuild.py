@@ -1,5 +1,5 @@
-import importlib, time, bpy, yogalib, mhlib, mhpose
-importlib.reload(mhlib); importlib.reload(mhpose); importlib.reload(yogalib)
+import importlib, time, bpy, yogalib, mhlib, mhpose, mhface
+for m in (mhface, mhlib, mhpose, yogalib): importlib.reload(m)
 t0 = time.time()
 body, rig, P = mhlib.build_full(height=0.2)
 yogalib.setup_scene(bpy.context.scene)

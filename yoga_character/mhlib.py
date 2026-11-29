@@ -6,7 +6,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "dl/mpfb2/src/mpfb/data")
 ASSETS = os.path.join(HERE, "dl/mhsys/a")
 _cache = {}
-LIKENESS = True            # fit the face shape to the reference (warp_face + face_fit layers)
+LIKENESS = False           # True: stretch the lower face to the photo's proportions (warp_face) and apply face_fit layers.
+                           # Off: the MakeHuman proportions give a shorter, softer lower face.
 PHOTO_DETAIL = False       # also project the reference photo's colour detail onto the face (off: it caused blotches)
 
 def mh2bl(v): return Vector((v[0] * 0.1, -v[2] * 0.1, v[1] * 0.1))
@@ -46,12 +47,18 @@ def morph(targets):
             P[i][0] += dx * w; P[i][1] += dy * w; P[i][2] += dz * w
     return P
 
-EYE_SCALE = 0.8
+EYE_SCALE = 0.85
+EYE_ROUND = 0.15           # taller eye opening
+EYE_FOLD = 0.35            # above ~0.6 the crease cuts into the lid
 BROW_ANGLE = 0.2
 MOUTH_SMALL = 0.22         # narrower mouth (user request: a smaller mouth); 0.35 already reads as pouting
 CHEEK_SLIM = 0.3
-FACE_SLIM = 0.5            # less facial fat: defined jawline
-V_LINE = 0.3               # forehead-to-chin taper
+NECK_SLIM = 0.5            # slender neck
+MIDFACE_SHORT = 0.4        # shorter nose and a higher mouth: a compact, youthful mid-face
+FACE_SLIM = 0.65           # less facial fat: defined jawline
+V_LINE = 0.70              # forehead-to-chin taper
+FACE_YOUNG = 0.2           # softer, more youthful head shape
+MOUTH_CORNERS_UP = 0.4     # corners of the mouth turn up at rest: a friendly face even without a smile
 DEFAULT_TARGETS = [
     ("macrodetails/universal-female-young-averagemuscle-averageweight.target.gz", 0.85),
     ("macrodetails/universal-female-young-averagemuscle-minweight.target.gz", 0.15),
@@ -69,12 +76,17 @@ DEFAULT_TARGETS = [
     ("cheek/l-cheek-volume-decr.target.gz", CHEEK_SLIM), ("cheek/r-cheek-volume-decr.target.gz", CHEEK_SLIM),
     ("mouth/mouth-scale-horiz-decr.target.gz", MOUTH_SMALL), ("mouth/mouth-scale-vert-decr.target.gz", 0.15),
     ("head/head-fat-decr.target.gz", FACE_SLIM), ("head/head-invertedtriangular.target.gz", V_LINE),
+    ("head/head-age-decr.target.gz", FACE_YOUNG), ("mouth/mouth-angles-up.target.gz", MOUTH_CORNERS_UP),
     ("chin/chin-width-decr.target.gz", 0.3),
-    ("ears/l-ear-wing-decr.target.gz", 0.35), ("ears/r-ear-wing-decr.target.gz", 0.35),   # ears a little closer to the head
+    ("ears/l-ear-wing-decr.target.gz", 0.6), ("ears/r-ear-wing-decr.target.gz", 0.6),   # ears a little closer to the head
     ("ears/l-ear-shape-round.target.gz", 0.5), ("ears/r-ear-shape-round.target.gz", 0.5),
     ("ears/l-ear-lobe-incr.target.gz", 0.6), ("ears/r-ear-lobe-incr.target.gz", 0.6),
+    ("ears/l-ear-scale-decr.target.gz", 0.35), ("ears/r-ear-scale-decr.target.gz", 0.35),
+    ("eyes/l-eye-height2-incr.target.gz", EYE_ROUND), ("eyes/r-eye-height2-incr.target.gz", EYE_ROUND),
+    ("eyes/l-eye-eyefold-concave.target.gz", EYE_FOLD), ("eyes/r-eye-eyefold-concave.target.gz", EYE_FOLD),   # double-eyelid crease
     ("neck/measure-neck-height-decr.target.gz", 0.45),
-    ("neck/measure-neck-circ-incr.target.gz", 0.15),
+    ("nose/nose-scale-vert-decr.target.gz", MIDFACE_SHORT), ("mouth/mouth-trans-up.target.gz", MIDFACE_SHORT),
+    ("neck/measure-neck-circ-decr.target.gz", NECK_SLIM),
     # legs: continuous thigh-knee-calf line (no "extra joint" at the knee), less knock-kneed
     ("legs/measure-knee-circ-incr.target.gz", 0.7),
     ("legs/measure-thigh-circ-incr.target.gz", 0.55),
@@ -260,6 +272,7 @@ def build(targets=None):
     clear_scene()
     V, VT, groups = load_base()
     P = morph(targets or DEFAULT_TARGETS)
+    slim_jaw(P, groups)
     if LIKENESS: warp_face(P, groups)
     if LIKENESS:
         import face_fit, importlib; importlib.reload(face_fit)
@@ -309,12 +322,14 @@ def build_full(targets=None, height=0.35):
     tg.append(("macrodetails/height/female-young-averagemuscle-averageweight-maxheight.target.gz", height))
     body, rig, P = build(tg)
     # eyes / lashes / brows
-    import mhface, importlib; importlib.reload(mhface)
+    import mhface
     eyes_obj, _ = fit_proxy("Eyes", "eyes/high-poly", P, rig, mhface.eyeball_material())
     mhface.add_cornea(eyes_obj)
     lash = tex_material("Lashes", os.path.join(ASSETS, "eyelashes/eyelashes01/eyelashes01.png"), alpha=True, rough=0.6)
     lash_obj, _ = fit_proxy("Eyelashes", "eyelashes/eyelashes01", P, rig, lash)
     mhface.soften_lashes(lash_obj, body)
+    mhface.lash_line(body, lash_obj)
+    mhface.gloss_zone(body, rig)
     mhface.skin_zones(body, rig)
     mhface.mouth_inner(body, rig)
     teeth = tex_material("Teeth", os.path.join(ASSETS, "teeth/teeth_base/teeth.png"), rough=0.22, sss=0.2)
@@ -325,13 +340,7 @@ def build_full(targets=None, height=0.35):
     fit_proxy("Teeth", "teeth/teeth_base", P, rig, teeth)
     tongue = tex_material("Tongue", os.path.join(ASSETS, "tongue/tongue01/tongue01_diffuse.png"), rough=0.35, sss=0.3)
     fit_proxy("Tongue", "tongue/tongue01", P, rig, tongue)
-    brow = tex_material("Brows", os.path.join(ASSETS, "eyebrows/eyebrow010/eyebrow010.png"), alpha=True, rough=0.7, tint=(0.35, 0.22, 0.15))
-    fit_proxy("Eyebrows", "eyebrows/eyebrow010", P, rig, brow)
-    bb = principled(brow); bal = bb.inputs["Alpha"].links[0].from_socket
-    am = brow.node_tree.nodes.new("ShaderNodeMath"); am.operation = "MULTIPLY"; am.inputs[1].default_value = 0.18
-    brow.node_tree.links.new(bal, am.inputs[0]); brow.node_tree.links.new(am.outputs[0], bb.inputs["Alpha"])   # card = soft under-layer
-    make_strand_brows(body, rig)
-    bpy.data.objects["Eyebrows"].hide_render = bpy.data.objects["Eyebrows"].hide_viewport = True   # card only places the hairs
+    mhface.make_brows(body, rig)
     # hair
     hmat = hair_material()
     hair, _ = fit_proxy("Hair", "hair/ponytail01", P, rig, hmat)
@@ -527,6 +536,10 @@ def make_bun_and_bangs(body, rig, hair, hmat):
     bmesh.ops.delete(bm, geom=drop, context="VERTS"); bm.to_mesh(hair.data); bm.free()
     _islands_keep(hair, lambda pts: len(pts) > 40 and max(c.z for c in pts) > hz0 + 0.05
                   and not (min(c.y for c in pts) > hy + 0.03 and max(c.z for c in pts) < hz0 + 0.14))
+    # the cap becomes a tight under-layer 1.5 mm above the scalp, so its edges never stick out at the hairline
+    for v in hair.data.vertices:
+        hit, nrm, _i, _d = scalp.find_nearest(v.co)
+        if hit is not None: v.co = hit + nrm * 0.0015
     # 2) bun: a slightly squashed sphere at the back-top, strands from the texture's radial patch
     bpy.ops.mesh.primitive_uv_sphere_add(segments=40, ring_count=24, radius=1, location=(0, 0, 0))
     bun = bpy.context.object; bun.name = "Bun"
@@ -620,6 +633,21 @@ def face_landmarks(P, groups):
     nose = min((v for v in mid if v.z > ez - 0.06), key=lambda v: v.y).z
     chin = min((v for v in mid if v.y < eyf + 0.01), key=lambda v: v.z).z
     return dict(ez=ez, E=E, nose=nose, mouth=mouth, chin=chin, eyf=eyf)
+
+JAW_NARROW = 0.06          # the lower face narrows by this fraction toward the chin (soft V line)
+
+def slim_jaw(P, groups):
+    """Narrow the face smoothly from below the cheekbones to the chin; fades out toward the ears and into the neck."""
+    if not JAW_NARROW: return
+    lm = face_landmarks(P, groups); ez, eyf, chin = lm["ez"], lm["eyf"], lm["chin"]
+    def sm(x, a, b):
+        t = max(0.0, min(1.0, (x - a) / (b - a))); return t * t * (3 - 2 * t)
+    for i, p in enumerate(P):
+        v = mh2bl(p)
+        if v.z > ez - 0.02 or v.z < chin - 0.035 or v.y > eyf + 0.125: continue
+        w = sm(ez - 0.022 - v.z, 0.0, 0.045) * (1 - sm(chin - v.z, 0.0, 0.035)) * (1 - sm(v.y, eyf + 0.085, eyf + 0.125))
+        v.x *= 1 - JAW_NARROW * w
+        P[i] = _bl2mh(v)
 
 def warp_face(P, groups):
     """Shorten/lengthen the lower face so nose, mouth and chin sit where the photo has them."""
@@ -834,7 +862,8 @@ def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.030, push=0.0045,
     return ob
 
 # ------------------------------------------------------------------ realism: image-based studio lighting
-KEY_WATTS = 190.0
+KEY_WATTS = 78.0
+EYE_LIGHT_WATTS = 8.0
 PORTRAIT_LIGHTS = {   # name: (position, watts, size). A soft key from the upper front-left models the face;
     "Key": ((-1.9, -2.3, 3.1), KEY_WATTS, 1.4),      # the HDRI only fills, so the nose, jaw and cheeks keep their form
     "Fill": ((2.2, -2.2, 1.6), 20.0, 2.5),
@@ -842,7 +871,7 @@ PORTRAIT_LIGHTS = {   # name: (position, watts, size). A soft key from the upper
     "Back": ((-1.5, 2.5, 1.8), 30.0, 2.5),
 }
 
-def studio_lighting(strength=0.35, rotate_deg=110.0):
+def studio_lighting(strength=0.28, rotate_deg=110.0):
     """Studio HDRI as soft fill plus a key light; the camera sees a clean light-grey backdrop like the reference."""
     path = os.path.join(HERE, "dl/hdri/monochrome_studio_03_2k.hdr")
     hdr = bpy.data.images.get(os.path.basename(path)) or bpy.data.images.load(path)
@@ -862,10 +891,13 @@ def studio_lighting(strength=0.35, rotate_deg=110.0):
         if o is None: continue
         o.location = loc; o.data.energy = watts; o.data.size = size
         o.rotation_euler = (Vector((0, 0, 1.35)) - o.location).to_track_quat("-Z", "Y").to_euler()
-    sc.view_settings.view_transform = "AgX" if "AgX" in [i.identifier for i in sc.view_settings.bl_rna.properties["view_transform"].enum_items] else "Filmic"
-    for look in ("AgX - Medium High Contrast", "Medium High Contrast"):       # AgX (4.x) or Filmic (4.0) naming
-        try: sc.view_settings.look = look; break
-        except TypeError: pass
+    eye = bpy.data.objects.get("EyeLight")          # small light beside the lens: reflections only, for the catchlight in the eyes
+    if eye is None:
+        ld = bpy.data.lights.new("EyeLight", "AREA"); eye = bpy.data.objects.new("EyeLight", ld); sc.collection.objects.link(eye)
+    eye.data.energy = EYE_LIGHT_WATTS; eye.data.size = 0.25; eye.parent = sc.camera
+    eye.location = (0.14, 0.20, 0.0); eye.rotation_euler = (0, 0, 0); eye.visible_diffuse = False
+    sc.view_settings.view_transform = "Standard"      # photographic contrast and colour; Filmic/AgX looked washed out on skin
+    sc.view_settings.look = "None"
     print("view", sc.view_settings.view_transform, "/", sc.view_settings.look)
     return True
 
@@ -942,73 +974,11 @@ def add_corrective_smooth(names, iterations=8, factor=0.5):
         o.modifiers.move(o.modifiers.find(cs.name), ai + 1)
 
 
-def make_strand_brows(body, rig, per_brow=1000, seed=13):
-    """Real eyebrow hairs: distributed by the brow texture's density, lying on the skin;
-    head hairs point up and out, tail hairs sweep outward and slightly down."""
-    import random, numpy as np
-    from mathutils.bvhtree import BVHTree
-    rnd = random.Random(seed)
-    card = bpy.data.objects["Eyebrows"]; im = bpy.data.images["eyebrow010.png"]
-    W, H = im.size; A = np.array(im.pixels[:]).reshape(H, W, 4)[..., 3]
-    me = card.data; uvl = me.uv_layers.active.data
-    bm = bmesh.new(); bm.from_mesh(body.data); surf = BVHTree.FromBMesh(bm); bm.free()
-    tris = []
-    for poly in me.polygons:
-        vs = [me.vertices[i].co.copy() for i in poly.vertices]; uv = [uvl[li].uv.copy() for li in poly.loop_indices]
-        for k in range(1, len(vs) - 1):
-            a = ((vs[k] - vs[0]).cross(vs[k + 1] - vs[0])).length / 2
-            tris.append((a, (vs[0], vs[k], vs[k + 1]), (uv[0], uv[k], uv[k + 1])))
-    pos, rad, sizes = [], [], []
-    for side in (1, -1):
-        T = [t for t in tris if (t[1][0].x + t[1][1].x + t[1][2].x) * side > 0]
-        xs = [abs(v.x) for t in T for v in t[1]]; x0, x1 = min(xs), max(xs)
-        tot = sum(t[0] for t in T); made = tries = 0
-        while made < per_brow and tries < per_brow * 30:
-            tries += 1
-            r_ = rnd.random() * tot; acc = 0
-            for t in T:
-                acc += t[0]
-                if acc >= r_: break
-            a_, b_ = rnd.random(), rnd.random()
-            if a_ + b_ > 1: a_, b_ = 1 - a_, 1 - b_
-            p0 = t[1][0] + (t[1][1] - t[1][0]) * a_ + (t[1][2] - t[1][0]) * b_
-            uv = t[2][0] + (t[2][1] - t[2][0]) * a_ + (t[2][2] - t[2][0]) * b_
-            al = A[min(int(uv.y * H), H - 1), min(int(uv.x * W), W - 1)]
-            if rnd.random() > al ** 0.8: continue
-            hit = surf.find_nearest(p0)
-            if hit[0] is None: continue
-            p, n = hit[0], hit[1]
-            s_ = (abs(p.x) - x0) / max(x1 - x0, 1e-4)              # 0 = brow head, 1 = tail
-            lat = Vector((side, 0, 0)); lat = (lat - n * lat.dot(n)).normalized()
-            upv = n.cross(lat) * side
-            if upv.z < 0: upv = -upv
-            ang = math.radians(70 * (1 - s_) ** 1.5 - 12 * s_ + rnd.uniform(-10, 10))
-            d = (lat * math.cos(ang) + upv * math.sin(ang)).normalized()
-            L = rnd.uniform(0.005, 0.0085) * (0.75 + 0.35 * math.sin(math.pi * min(s_ * 1.2, 1)))
-            pts = []; q = p.copy()
-            for k in range(5):
-                hh = surf.find_nearest(q); nq = hh[1] if hh[0] is not None else n
-                base = hh[0] if hh[0] is not None else q
-                pts.append(base + nq * (0.00025 + 0.00045 * k / 4))
-                d = (d - nq * d.dot(nq)).normalized()
-                q = base + d * (L / 4)
-            sizes.append(len(pts))
-            for k, q in enumerate(pts): pos.extend(q); rad.append(0.000019 * (1 - 0.6 * k / 4))
-            made += 1
-    hc = bpy.data.hair_curves.new("BrowHairs"); hc.add_curves(sizes)
-    hc.position_data.foreach_set("vector", pos)
-    ra = hc.attributes.get("radius") or hc.attributes.new("radius", "FLOAT", "POINT"); ra.data.foreach_set("value", rad)
-    m = hair_bsdf_material("BrowHairMat"); h = next(n for n in m.node_tree.nodes if n.type == "BSDF_HAIR_PRINCIPLED")
-    h.inputs["Melanin"].default_value = 0.82; h.inputs["Melanin Redness"].default_value = 0.35
-    hc.materials.append(m)
-    ob = bpy.data.objects.new("BrowHairs", hc); bpy.context.scene.collection.objects.link(ob)
-    _bone_follow(ob, rig, "head")
-    return ob
 
 
 # ====================================================================== hairstyle v2 (soft, voluminous, like the reference)
-HAIR_MELANIN, HAIR_REDNESS = 0.70, 0.45
-THIN_HAIR = dict(melanin=0.80, redness=0.32)   # bangs and wisps: thin layers over skin transmit light and turn ginger otherwise
+HAIR_MELANIN, HAIR_REDNESS = 0.72, 0.32
+THIN_HAIR = dict(melanin=0.75, redness=0.28)   # bangs and wisps: thin layers over skin transmit light and turn ginger otherwise
 
 def hair_bsdf_material(name="HairStrands", melanin=None, redness=None):
     m = bpy.data.materials.new(name); m.use_nodes = True; nt = m.node_tree
@@ -1032,7 +1002,22 @@ def _curves(name, sizes, pos, rad, mat, rig, bone="head"):
     hc.materials.append(mat)
     ob = bpy.data.objects.new(name, hc); bpy.context.scene.collection.objects.link(ob)
     _bone_follow(ob, rig, bone)
-    return ob
+    ob.hide_viewport = True      # evaluated for rendering only: Blender 4.0 can deadlock when Python-triggered
+    return ob                    # scene updates evaluate many hair-curve objects in parallel
+
+FRINGE = dict(half_width=0.050, depth_deg=7.0)      # the strip of scalp behind the front hairline that falls forward as bangs
+
+def _sagittal_deg(p, ey, ez):
+    """Angle of a head point in the sagittal plane: 0 = straight forward, 90 = straight up."""
+    return math.degrees(math.atan2(p.z - (ez + 0.03), -(p.y - (ey + 0.090))))
+
+def _hairline_deg(cap, ey, ez):
+    """Sagittal angle of the front hairline (front edge of the hair cap) for each 1 cm column of |x|."""
+    cols = {}
+    for v in cap.data.vertices:
+        if v.co.y < ey + 0.09 and v.co.z > ez + 0.02:
+            k = int(abs(v.co.x) / 0.01); cols[k] = min(cols.get(k, 180.0), _sagittal_deg(v.co, ey, ez))
+    return cols
 
 def _cap_tree(cap):
     from mathutils.bvhtree import BVHTree
@@ -1058,24 +1043,38 @@ def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
     rnd = random.Random(seed)
     hm = cap.data.materials[0]; hb_ = principled(hm)
     for l in list(hb_.inputs["Base Color"].links): hm.node_tree.links.remove(l)
-    hb_.inputs["Base Color"].default_value = (0.075, 0.042, 0.026, 1); hb_.inputs["Roughness"].default_value = 0.85
+    hb_.inputs["Base Color"].default_value = (0.030, 0.017, 0.011, 1); hb_.inputs["Roughness"].default_value = 0.9
     hb_.inputs["Specular IOR Level"].default_value = 0.1
+    # opaque under-layer (the strand texture's alpha made it look like wires) that fades out toward the front hairline
+    for l in list(hb_.inputs["Alpha"].links): hm.node_tree.links.remove(l)
+    ez_, ey_ = eye_level(body); hl_ = _hairline_deg(cap, ey_, ez_)
+    fade = cap.data.attributes.new("capfade", "FLOAT", "POINT")
+    for v in cap.data.vertices:
+        d = _sagittal_deg(v.co, ey_, ez_) - hl_.get(int(abs(v.co.x) / 0.01), 0.0)
+        t = max(0.0, min(1.0, (d - 0.5) / 5.5)) if v.co.y < ey_ + 0.09 else 1.0
+        fade.data[v.index].value = t * t * (3 - 2 * t)
+    fa = hm.node_tree.nodes.new("ShaderNodeAttribute"); fa.attribute_name = "capfade"
+    hm.node_tree.links.new(fa.outputs["Fac"], hb_.inputs["Alpha"])
     tris, cum, surf = _cap_tree(cap)
     bv = [v.co for v in bun.data.vertices]; bc = sum(bv, Vector()) / len(bv); br = max((v - bc).length for v in bv)
     ez, ey = eye_level(body)
     clumps = [(Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))) * 0.18, rnd.uniform(0, 6.28)) for _ in range(500)]
-    pos, rad, sizes = [], [], []; made = tries = 0
-    while made < n and tries < n * 4:
+    hairline = _hairline_deg(cap, ey, ez)
+    pos, rad, sizes = [], [], []; made = tries = 0; edge_n = int(n * 0.15)
+    while made < n + edge_n and tries < (n + edge_n) * 12:
         tries += 1
         p0 = _sample(tris, cum, rnd)
+        if made >= n:        # hairline pass: only roots in the first centimetre behind the front hairline (soft, dense edge)
+            if p0.y > ey + 0.075 or _sagittal_deg(p0, ey, ez) > hairline.get(int(abs(p0.x) / 0.01), 0.0) + 8.0: continue
         if p0.y < ey + 0.035 and p0.z < ez + 0.06 and abs(p0.x) < 0.050: continue   # forehead belongs to the bangs
+        if abs(p0.x) < FRINGE["half_width"] and _sagittal_deg(p0, ey, ez) < hairline.get(int(abs(p0.x) / 0.01), 0.0) + FRINGE["depth_deg"] * rnd.uniform(0.5, 1.5): continue   # ragged edge: no hard parting line
         hit = surf.find_nearest(p0)
         if hit[0] is None: continue
         p, nrm = hit[0], hit[1]
         jit, phase = clumps[rnd.randrange(len(clumps))]
-        crown = 1.0 + 1.2 * max(0.0, min(1.0, (p.z - (ez + 0.08)) / 0.06))  # more volume on top
-        lift = rnd.uniform(0.0015, 0.0045) * crown
-        pts = [p + nrm * lift]; k = 0
+        crown = 1.0 + 1.5 * max(0.0, min(1.0, (p.z - (ez + 0.07)) / 0.06))  # more volume on top
+        lift = rnd.uniform(0.0025, 0.0060) * crown
+        pts = [p + nrm * 0.0003]; k = 0                      # rooted on the scalp, rising into the lifted volume
         while k < 45:
             to_bun = bc - p
             if to_bun.length < br * 1.05: break
@@ -1088,7 +1087,7 @@ def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
             h = surf.find_nearest(p)
             if h[0] is not None: p, nrm = h[0], h[1]
             wave = side * 0.0011 * math.sin(k * 0.75 + phase)
-            pts.append(p + nrm * (lift + 0.0011 * k) * crown + wave)
+            pts.append(p + nrm * (lift + 0.0011 * k) * crown * min(1.0, (k + 1) / 3.0) + wave)
             k += 1
         if len(pts) < 3: continue
         a0 = rnd.uniform(0, 2 * math.pi); tilt = rnd.uniform(-0.6, 0.6)
@@ -1102,7 +1101,7 @@ def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
     make_flyaways(body, rig, cap, bun)
     return ob
 
-def make_flyaways(body, rig, cap, bun, n=500, seed=31):
+def make_flyaways(body, rig, cap, bun, n=260, seed=31):
     """Stray hairs over the crown, hairline and bun: what makes hair read as real, not sculpted."""
     import random
     rnd = random.Random(seed)
@@ -1111,10 +1110,10 @@ def make_flyaways(body, rig, cap, bun, n=500, seed=31):
     pos, rad, sizes = [], [], []
     for _ in range(n):
         p0 = _sample(tris, cum, rnd); h = surf.find_nearest(p0)
-        if h[0] is None or (p0.y < ey + 0.035 and p0.z < ez + 0.06): continue
+        if h[0] is None or p0.z < ez + 0.075 or p0.y < ey + 0.05: continue      # crown and back only: stray hairs at the temples read as wires
         p, nrm = h[0], h[1]
         t = Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))); t = (t - nrm * t.dot(nrm)).normalized()
-        L = rnd.uniform(0.02, 0.06); rise = rnd.uniform(0.15, 0.6); pts = []
+        L = rnd.uniform(0.012, 0.035); rise = rnd.uniform(0.10, 0.4); pts = []
         for k in range(8):
             s_ = k / 7
             pts.append(p + nrm * (0.003 + L * rise * math.sin(s_ * 1.6)) + t * L * s_)
@@ -1122,11 +1121,11 @@ def make_flyaways(body, rig, cap, bun, n=500, seed=31):
         for k, q in enumerate(pts): pos.extend(q); rad.append(0.000022 * (1 - 0.6 * k / 7))
     return _curves("Flyaways", sizes, pos, rad, hair_bsdf_material("FlyawayMat"), rig)
 
-def make_curve_bangs(body, rig, n=3000, seed=3):
+def make_curve_bangs(body, rig, n=2100, seed=3):
     """See-through ("air") bangs: thin strands gathered into separate pieces, a soft centre parting,
     the outer pieces sweeping to the sides; ends at the brows so the forehead and brows show through.
-    Each strand is rooted on top of the head, runs forward over the combed-back hair and then falls down the
-    forehead, so the bangs grow out of the hair mass instead of appearing from under its front edge."""
+    Each strand is rooted in the strip of scalp just behind the hairline (the combed-back hair leaves that strip
+    free), arcs forward over the hairline and falls down the forehead, like a real fringe section."""
     import random
     from mathutils.bvhtree import BVHTree
     rnd = random.Random(seed)
@@ -1135,10 +1134,12 @@ def make_curve_bangs(body, rig, n=3000, seed=3):
     def surf(x, z):
         h = bvh.ray_cast(Vector((x, -0.5, z)), Vector((0, 1, 0)))
         return h[0].y if h[0] else None
+    cap = bpy.data.objects["Hair"]; hairline = _hairline_deg(cap, ey, ez); capbvh = _cap_tree(cap)[2]
     def scalp(x, deg):
-        """Point on the head profile in the sagittal plane at lateral x: 0 deg = forward, 90 deg = straight up."""
-        a = math.radians(deg); d = Vector((0, -math.cos(a), math.sin(a)))
-        h = bvh.ray_cast(Vector((x, ey + 0.090, ez + 0.03)), d)
+        """Outer surface of the hair cap at lateral x and sagittal angle deg (falls back to the skin)."""
+        a = math.radians(deg); d = Vector((0, -math.cos(a), math.sin(a))); c = Vector((x, ey + 0.090, ez + 0.03))
+        h = capbvh.ray_cast(c + d * 0.3, -d)
+        if h[0] is None: h = bvh.ray_cast(c, d)
         return (h[0], d) if h[0] is not None else (None, d)
     half = 0.064; fall_lo, fall_hi = ez + 0.060, ez + 0.074
     guides = []
@@ -1146,9 +1147,9 @@ def make_curve_bangs(body, rig, n=3000, seed=3):
         for i in range(16):
             gx = side * (0.004 + (half - 0.004) * (i + rnd.uniform(-0.3, 0.3)) / 15.5)
             f = abs(gx) / half
-            tip = ez + 0.019 - 0.028 * f ** 2 + rnd.uniform(-0.004, 0.004)        # longer toward the temples
-            sweep = side * (0.003 + 0.030 * f ** 1.6)                              # curtain: outer pieces fan out
-            guides.append((gx, tip, sweep, rnd.uniform(0.6, 1.0)))
+            tip = ez + 0.019 - 0.028 * f ** 2 + rnd.uniform(-0.007, 0.007)        # longer toward the temples, uneven ends
+            sweep = side * (0.004 + 0.034 * f ** 1.5)                              # curtain: outer pieces fan out
+            guides.append((gx, tip, sweep, rnd.uniform(0.40, 0.80) if f < 0.35 else rnd.uniform(0.55, 1.0)))   # a little thinner in the middle
     pos, rad, sizes = [], [], []; over, steps = 5, 10; made = tries = 0
     while made < n and tries < n * 6:
         tries += 1
@@ -1157,22 +1158,23 @@ def make_curve_bangs(body, rig, n=3000, seed=3):
         x0 = gx + rnd.gauss(0, 0.0035); z0 = rnd.uniform(fall_lo, fall_hi)
         if surf(x0, z0) is None: continue
         pts = []; ok = True
-        # 1) from the root on top of the head forward to the hairline, riding above the combed-back hair
-        root_deg = rnd.uniform(52, 78); xr = x0 * rnd.uniform(0.80, 0.92); top_lift = rnd.uniform(0.008, 0.012)
-        join_lift = rnd.uniform(0.004, 0.007)                 # eases down toward the forehead: no visor-like ridge
+        # 1) rooted in the strip just behind the hairline; a short arc forward over the hairline
+        hl = hairline.get(int(abs(x0) / 0.01), 22.0)
+        root_deg = hl + rnd.uniform(0.5, FRINGE["depth_deg"] * 1.4); xr = x0 * rnd.uniform(0.70, 0.80)
+        top_lift = rnd.uniform(0.003, 0.0055); join_lift = rnd.uniform(0.003, 0.005)
         z_join = None
         for k in range(over):
-            u = k / (over - 1); deg = root_deg + (20.0 - root_deg) * u
+            u = k / (over - 1); deg = root_deg + (hl + 0.5 - root_deg) * u
             hit, d = scalp(xr + (x0 - xr) * u, deg)
             if hit is None: ok = False; break
-            lift = 0.003 + (top_lift - 0.003) * min(1.0, u * 2.5) if u < 0.5 else top_lift + (join_lift - top_lift) * (u - 0.5) * 2
+            lift = 0.0012 + (top_lift - 0.0012) * math.sin(math.pi * u) + join_lift * u * u
             q = hit + d * lift; pts.append((q.x, q.y, q.z)); z_join = q.z
         if not ok or z_join is None or z_join <= tip + 0.02: continue
         # 2) down the forehead to the brows
         L = z_join - tip + rnd.uniform(-0.003, 0.003)
         for k in range(1, steps):
             t = k / (steps - 1)
-            clump = 0.6 * t ** 1.5                                                   # strands converge into the piece
+            clump = 0.78 * t ** 1.5                                                  # strands converge into the piece
             x = x0 * (1 - clump) + gx * clump + sweep * t ** 1.4
             z = z_join - L * t + 0.004 * t ** 3 * (abs(x) / half)                  # tips flick up slightly at the sides
             y = surf(x, z)
@@ -1181,35 +1183,39 @@ def make_curve_bangs(body, rig, n=3000, seed=3):
             pts.append((x, y, z))
         if not ok: continue
         sizes.append(len(pts)); m_ = len(pts) - 1
-        for k, q in enumerate(pts): pos.extend(q); rad.append(0.000042 * (1 - 0.7 * k / m_))
+        for k, q in enumerate(pts): pos.extend(q); rad.append(0.000036 * (1 - 0.7 * k / m_))
         made += 1
     return _curves("Bangs", sizes, pos, rad, hair_bsdf_material("BangsHair", **THIN_HAIR), rig)
 
-def make_side_wisps(body, rig, n=900, seed=11):
-    """Face-framing pieces from the temples down to the jaw, in front of the ears, with a soft S-wave."""
+def make_side_wisps(body, rig, n=520, seed=11):
+    """Thin face-framing tendrils: they leave the hairline at the temples and hang freely in front of the ears.
+    They only touch the face at the cheekbone; below it they hang straight, so they do not outline the jaw."""
     import random
     from mathutils.bvhtree import BVHTree
     rnd = random.Random(seed)
     bmb = bmesh.new(); bmb.from_mesh(body.data); bvh = BVHTree.FromBMesh(bmb); bmb.free()
     ez, ey = eye_level(body)
+    def skin_x(side, y, z):
+        h = bvh.ray_cast(Vector((side * 0.3, y, z)), Vector((-side, 0, 0)))
+        return abs(h[0].x) if h[0] is not None else 0.0
     pieces = []
     for side in (1, -1):
-        for i in range(4):
-            pieces.append((side, ez + 0.030 + 0.012 * i + rnd.uniform(-0.004, 0.004), ey + 0.040 + 0.006 * i,
-                           rnd.uniform(0.095, 0.135), rnd.uniform(0, 6.28), rnd.uniform(0.6, 1.0)))
+        for i in range(3):
+            pieces.append((side, ez + 0.034 + 0.010 * i + rnd.uniform(-0.003, 0.003), ey + 0.046 + 0.008 * i,
+                           rnd.uniform(0.085, 0.125), rnd.uniform(0, 6.28), rnd.uniform(0.5, 1.0)))
     pos, rad, sizes = [], [], []; steps = 16; made = 0
     while made < n:
         side, z0, y0, L, ph, dens = pieces[rnd.randrange(len(pieces))]
         if rnd.random() > dens: continue
         zr = z0 + rnd.gauss(0, 0.003); yr = y0 + rnd.gauss(0, 0.003); Ls = L * rnd.uniform(0.85, 1.05)
+        x_root = skin_x(side, yr, zr) + 0.002; spread = rnd.gauss(0, 0.0012)
         pts = []
         for k in range(steps):
-            t = k / (steps - 1); z = zr - Ls * t; y = yr - 0.012 * t
-            h = bvh.ray_cast(Vector((side * 0.3, y, z)), Vector((-side, 0, 0)))
-            skin = abs(h[0].x) if h[0] else 0.06
-            x = side * (skin + 0.004 + 0.004 * t + 0.0025 * math.sin(t * 5.0 + ph))     # S-wave just off the cheek
-            pts.append((x, y + 0.002 * math.sin(t * 4.0 + ph), z))
+            t = k / (steps - 1); z = zr - Ls * t; y = yr - 0.010 * t + 0.002 * math.sin(t * 4.0 + ph)
+            x = x_root + 0.005 * t + 0.0028 * math.sin(t * 4.5 + ph) + spread * t
+            x = max(x, skin_x(side, y, z) + 0.003)                 # never inside the cheek
+            pts.append((side * x, y, z))
         sizes.append(steps)
-        for k, q in enumerate(pts): pos.extend(q); rad.append(0.000036 * (1 - 0.6 * k / (steps - 1)))
+        for k, q in enumerate(pts): pos.extend(q); rad.append(0.000034 * (1 - 0.6 * k / (steps - 1)))
         made += 1
     return _curves("SideWisps", sizes, pos, rad, hair_bsdf_material("WispHair", **THIN_HAIR), rig)
