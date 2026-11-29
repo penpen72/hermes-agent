@@ -17,6 +17,8 @@ FIT = os.path.join(HERE, "face_fit.json")
 VPY = os.path.join(HERE, "mpenv/.venv/bin/python")
 REG = json.load(open(os.path.join(HERE, "face_regions.json")))
 RES = 840; ORTHO = 0.30
+STRENGTH = 0.0            # scale of the stored displacement layers when applied (1 = full likeness to the photo).
+                          # Off: the photo shows a broad smile, and its full cheeks read as jowls on a relaxed face.
 
 def shape_weights():
     w = np.zeros(478)
@@ -120,7 +122,7 @@ def apply_layers(P, eye_centers=()):
     """Called by mhlib.build(): displace the MakeHuman base vertices (MH units, P[i] = [x, y, z]).
     The eyes and lids are protected (no displacement within 14 mm of an eyeball, full at 30 mm),
     so their natural shape and size are kept."""
-    if not os.path.exists(FIT): return 0
+    if STRENGTH == 0 or not os.path.exists(FIT): return 0
     import mhlib
     X = np.array([tuple(mhlib.mh2bl(p)) for p in P])
     tot = np.zeros_like(X)
@@ -132,7 +134,7 @@ def apply_layers(P, eye_centers=()):
         C = np.array(L["centers"]); Wt = np.array(L["weights"]); s2 = 2 * L["sigma"] ** 2
         near = np.nonzero(((X[:, None, :] - C.min(0)) > -6 * L["sigma"]).all(-1)[:, 0] & ((X - C.max(0)) < 6 * L["sigma"]).all(-1))[0]
         Kv = np.exp(-((X[near][:, None, :] - C[None, :, :]) ** 2).sum(-1) / s2)
-        dX = (Kv @ Wt) * guard[near][:, None]; X[near] += dX; tot[near] += dX
+        dX = (Kv @ Wt) * guard[near][:, None] * STRENGTH; X[near] += dX; tot[near] += dX
     for i in range(len(P)):                                     # Blender (x, y, z) -> MH (x*10, z*10, -y*10)
         P[i][0] += tot[i, 0] * 10; P[i][1] += tot[i, 2] * 10; P[i][2] += -tot[i, 1] * 10
     return int((np.linalg.norm(tot, axis=1) > 1e-4).sum())

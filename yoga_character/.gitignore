@@ -1,6 +1,6 @@
-dl/
-py312/
-mpenv/.venv/
+dl
+py312
+mpenv/.venv
 mpenv/*.task
 blender.log
 *.blend
@@ -27,3 +27,6 @@ __pycache__/
 /det_ref.json
 /rt_photo*.png
 /renders/final_face.png
+/fa_*.png
+/final_run.log
+*.lm.json

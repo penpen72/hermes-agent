@@ -22,8 +22,8 @@ SMILE = {  # closed-mouth smile at full strength. bone: (dx outward, dy back, dz
     "risorius03": (0.0020, 0.0015, 0.0050),     # cheek lifts
 }
 EYES = {    # soft, friendly eyes (always on): orbicularis03 = upper lid, orbicularis04 = lower lid
-    "orbicularis03": (0.0, 0.0002, -0.0011),    # upper lid relaxes over the top of the iris (no staring)
-    "orbicularis04": (0.0, 0.0, 0.0007),        # lower lid lifts a touch
+    "orbicularis03": (0.0, 0.0, -0.0002),       # upper lid just touches the top of the iris (no staring, not sleepy)
+    "orbicularis04": (0.0, 0.0, 0.0005),        # lower lid lifts a touch
 }
 SMILE_AMOUNT = 0.4                              # a slight, closed-mouth smile
 
