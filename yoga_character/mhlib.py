@@ -55,10 +55,10 @@ MOUTH_SMALL = 0.22         # narrower mouth (user request: a smaller mouth); 0.3
 CHEEK_SLIM = 0.0           # the reference has full cheeks; slimming them made the face gaunt
 NECK_SLIM = 0.0            # slimming the neck made it look long and thin under a full face
 MIDFACE_SHORT = 0.4        # shorter nose and a higher mouth: a compact, youthful mid-face
-FACE_SLIM = 0.3            # less facial fat: defined jawline
+FACE_SLIM = 0.4            # less facial fat: defined jawline
 V_LINE = 0.0               # forehead-to-chin taper. Aligned with the reference (face_align.py) any taper leaves the
                            # lower face too narrow: the reference is a full oval, not a V
-CHEEKBONE_NARROW = 0.5     # narrower cheekbones and temples
+CHEEKBONE_NARROW = 0.7     # narrower cheekbones and temples
 FACE_OVAL = 0.5
 FACE_ROUND = 0.2
 FACE_YOUNG = 0.2           # softer, more youthful head shape
@@ -706,7 +706,7 @@ def face_landmarks(P, groups):
     chin = min((v for v in mid if v.y < eyf + 0.01), key=lambda v: v.z).z
     return dict(ez=ez, E=E, nose=nose, mouth=mouth, chin=chin, eyf=eyf)
 
-JAW_NARROW = -0.05         # the lower face narrows by this fraction toward the chin; negative = fuller jaw and cheeks
+JAW_NARROW = 0.0           # the lower face narrows by this fraction toward the chin; negative = fuller jaw and cheeks
 
 def slim_jaw(P, groups):
     """Narrow (or, with a negative amount, fill out) the face smoothly from below the cheekbones to the chin;
@@ -1120,7 +1120,8 @@ def _curves(name, sizes, pos, rad, mat, rig, bone="head"):
     ob.hide_viewport = True      # evaluated for rendering only: keeps Python-triggered scene updates fast
     return ob
 
-FRINGE = dict(half_width=0.064, depth_deg=7.0)      # the strip of scalp behind the front hairline that falls forward as bangs
+FRINGE = dict(half_width=0.064, depth_deg=7.0, clear_deg=3.0)      # depth: how far behind the hairline the bangs are rooted;
+                                                                     # clear: how much of that the combed-back hair leaves free      # the strip of scalp behind the front hairline that falls forward as bangs
 
 def _sagittal_deg(p, ey, ez):
     """Angle of a head point in the sagittal plane: 0 = straight forward, 90 = straight up."""
@@ -1188,7 +1189,7 @@ def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
         if p0.y < ey + 0.035 and p0.z < ez + 0.06 and abs(p0.x) < 0.034: continue   # forehead belongs to the bangs
         taper = 1.0 - max(0.0, min(1.0, (abs(p0.x) - 0.034) / 0.022))      # toward the temples the combed-back hair starts at the hairline
         if (p0.y < ey + 0.09 and abs(p0.x) < FRINGE["half_width"]          # front of the head only: behind and below the centre the
-                and _sagittal_deg(p0, ey, ez) < hairline.get(int(abs(p0.x) / 0.01), 0.0) + FRINGE["depth_deg"] * taper * rnd.uniform(0.5, 1.5)):
+                and _sagittal_deg(p0, ey, ez) < hairline.get(int(abs(p0.x) / 0.01), 0.0) + FRINGE["clear_deg"] * taper * rnd.uniform(0.5, 1.5)):
             continue                                                       # angle is negative, which used to leave the nape bare
         hit = surf.find_nearest(p0)
         if hit[0] is None: continue
@@ -1276,6 +1277,20 @@ def make_curve_bangs(body, rig, n=4200, seed=3):
         if hs is None: return None, d
         hc = capbvh.ray_cast(c + d * 0.3, -d)[0]
         return (hc if hc is not None and (hc - hs).length < 0.006 else hs), d
+    hl_cache = {}
+    def hairline_at(x):
+        """Sagittal angle of the hairline at exactly this x (to the millimetre). The 1 cm columns of _hairline_deg are
+        too coarse at the temples, where the hairline drops steeply: strands ended up rooted on bare skin in front of it."""
+        key = round(x, 3)
+        if key not in hl_cache:
+            deg = hairlines[1 if x >= 0 else -1].get(int(abs(x) / 0.01), 22.0) - 3.0
+            for _ in range(60):
+                a = math.radians(deg); d = Vector((0, -math.cos(a), math.sin(a))); c = Vector((key, ey + 0.090, ez + 0.03))
+                hs = bvh.ray_cast(c, d)[0]; hc = capbvh.ray_cast(c + d * 0.3, -d)[0]
+                if hs is not None and hc is not None and (hc - hs).length < 0.006: break
+                deg += 1.0
+            hl_cache[key] = deg
+        return hl_cache[key]
     half, mid = FRINGE["half_width"], 0.034          # |x| < mid: brow-length air bangs; beyond: the side curtains
     guides = []                                       # (root x, tip height, outward sweep in degrees, density, is_side)
     for side in (1, -1):
@@ -1298,8 +1313,11 @@ def make_curve_bangs(body, rig, n=4200, seed=3):
         if abs(x0) > half + 0.004: continue
         f_out = min(1.0, abs(x0) / half)
         # 1) rooted in the strip just behind the hairline; a short arc forward over the hairline
-        hl = hairlines[1 if x0 >= 0 else -1].get(int(abs(x0) / 0.01), 22.0)
-        root_deg = hl + rnd.uniform(0.5, FRINGE["depth_deg"] * 1.6); xr = x0 * rnd.uniform(0.72, 0.85)
+        hl = hairline_at(x0)
+        if is_side:      # side pieces: rooted right behind where they cross the hairline. Rooted further in, they ran
+            root_deg = hl + rnd.uniform(0.5, 4.0); xr = x0 * rnd.uniform(0.95, 1.0)      # diagonally across the combed-back hair as a pale band
+        else:
+            root_deg = hl + rnd.uniform(0.5, FRINGE["depth_deg"] * 1.6); xr = x0 * rnd.uniform(0.72, 0.85)
         top_lift = rnd.uniform(0.002, 0.0038) * (1.0 - 0.55 * f_out); join_lift = rnd.uniform(0.0025, 0.004) * (1.0 - 0.45 * f_out)
         pts = []; ok = True; join = None
         for k in range(over):
