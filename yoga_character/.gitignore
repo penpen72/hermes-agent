@@ -1,0 +1,29 @@
+dl/
+py312/
+mpenv/.venv/
+mpenv/*.task
+blender.log
+*.blend
+*.blend1
+__pycache__/
+# working renders written by the cmd_*.py scripts (curated results live in renders/)
+/f2_*.png
+/fin_*.png
+/hair_*.png
+/calib.png
+/fit_view.png
+/kp_*.png
+/rt_*.png
+/audit_*.png
+/ra_*.png
+/face_f2.json
+/face_fit_view.json
+# the reference photo of a person and everything derived from it stay local (see prepare_reference.py)
+/ref.jpg
+/ref_delit.png
+/ref_detail.png
+/ref_face_crop.png
+/face_ref.json
+/det_ref.json
+/rt_photo*.png
+/renders/final_face.png

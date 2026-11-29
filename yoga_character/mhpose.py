@@ -1,0 +1,387 @@
+"""Pose the MakeHuman rig: directed spine/head, IK limbs with pole targets, oriented hands/feet."""
+import bpy, math
+from mathutils import Vector, Matrix, Quaternion
+
+def rig(): return bpy.data.objects["Rig"]
+
+def reset():
+    r = rig()
+    for pb in r.pose.bones:
+        for c in list(pb.constraints): pb.constraints.remove(c)
+        pb.matrix_basis = Matrix.Identity(4)
+    for o in list(bpy.data.objects):
+        if o.name.startswith("IKT_"): bpy.data.objects.remove(o, do_unlink=True)
+    r.location = (0, 0, r.get("base_z", 0.0))
+    bpy.context.view_layer.update()
+    if SMILE_ON: smile()
+
+SMILE = {  # closed-mouth smile at full strength. bone: (dx outward, dy back, dz up) in metres, mirrored for .R
+    "oris03": (0.0035, 0.0030, 0.0072),         # upper-lip corner
+    "oris07": (0.0035, 0.0030, 0.0072),         # lower-lip corner moves with it: lips stay sealed
+    "levator05": (0.0030, 0.0020, 0.0060),      # corner / nasolabial fold
+    "risorius03": (0.0020, 0.0015, 0.0050),     # cheek lifts
+}
+EYES = {    # soft, friendly eyes (always on): orbicularis03 = upper lid, orbicularis04 = lower lid
+    "orbicularis03": (0.0, 0.0002, -0.0011),    # upper lid relaxes over the top of the iris (no staring)
+    "orbicularis04": (0.0, 0.0, 0.0007),        # lower lid lifts a touch
+}
+SMILE_AMOUNT = 0.4                              # a slight, closed-mouth smile
+
+SMILE_ON = True
+
+def smile(amount=None, jaw_deg=0.0):
+    """Expression: a slight closed-mouth smile plus soft eyelids. Lip seal and jaw close are calibrated
+    for SMILE_AMOUNT by calibrate_lip_seal() and stored on the rig."""
+    r = rig(); amount = SMILE_AMOUNT if amount is None else amount
+    for table, k in ((SMILE, amount), (EYES, 1.0)):
+        for b, (dx, dy, dz) in table.items():
+            for side, sg in (("L", 1), ("R", -1)):
+                pb = r.pose.bones.get(b + "." + side)
+                if pb is None: continue
+                pb.matrix = Matrix.Translation(Vector((sg * dx, dy, dz)) * k) @ pb.matrix
+    pb = r.pose.bones["jaw"]; h = pb.head.copy()
+    pb.matrix = Matrix.Translation(h) @ Matrix.Rotation(math.radians(jaw_deg * amount - r.get("jaw_close", JAW_CLOSE)), 4, "X") @ Matrix.Translation(-h) @ pb.matrix
+    bpy.context.view_layer.update()
+    seal = tuple(r["lip_seal"]) if "lip_seal" in r else LIP_SEAL
+    if seal is not None:
+        for b, dz in (("oris01", seal[0]), ("oris05", seal[1])):
+            pb = r.pose.bones[b]; pb.matrix = Matrix.Translation(Vector((0, 0, dz))) @ pb.matrix
+        bpy.context.view_layer.update()
+
+LIP_SEAL = None          # (oris01 dz, oris05 dz) found once per build by calibrate_lip_seal()
+JAW_CLOSE = 0.0         # degrees the jaw closes so the lips meet (found by calibrate_lip_seal)
+
+def _lip_midline(body):
+    """Rest-mesh indices of the upper- and lower-lip midline vertices nearest the lip contact line."""
+    r = rig()
+    up = r.data.bones["oris05"].tail_local; lo = r.data.bones["oris01"].tail_local
+    zc = (up.z + lo.z) / 2
+    mid = [v for v in body.data.vertices if abs(v.co.x) < 0.0025 and abs(v.co.z - zc) < 0.016 and v.co.y < up.y + 0.006]
+    front = sorted(mid, key=lambda v: v.co.y)[:40]
+    upper = min((v for v in front if v.co.z >= zc), key=lambda v: v.co.z, default=None)
+    lower = max((v for v in front if v.co.z < zc), key=lambda v: v.co.z, default=None)
+    return upper.index, lower.index
+
+def _teeth_shown():
+    """Rays from the front over the mouth whose first hit is a tooth or the tongue (0 = lips sealed)."""
+    from mathutils.bvhtree import BVHTree
+    import bmesh
+    r = rig(); dg = bpy.context.evaluated_depsgraph_get(); trees = {}
+    for n in ("Body", "Teeth", "Tongue"):
+        o = bpy.data.objects.get(n)
+        if o is None: continue
+        oe = o.evaluated_get(dg); me = oe.to_mesh()
+        bm = bmesh.new(); bm.from_mesh(me); bm.transform(oe.matrix_world); trees[n] = BVHTree.FromBMesh(bm); bm.free(); oe.to_mesh_clear()
+    c3 = r.matrix_world @ r.pose.bones["oris03.L"].tail; c3r = r.matrix_world @ r.pose.bones["oris03.R"].tail
+    up = r.matrix_world @ r.pose.bones["oris05"].tail; lo = r.matrix_world @ r.pose.bones["oris01"].tail
+    xs = [c3r.x + (c3.x - c3r.x) * k / 12.0 for k in range(13)]
+    z0, z1 = min(up.z, lo.z, c3.z) - 0.006, max(up.z, lo.z, c3.z) + 0.006
+    shown = 0
+    for x in xs:
+        for k in range(21):
+            z = z0 + (z1 - z0) * k / 20.0
+            hits = {n: t.ray_cast(Vector((x, -1.0, z)), Vector((0, 1, 0))) for n, t in trees.items()}
+            hits = {n: h[3] for n, h in hits.items() if h[0] is not None}
+            if hits and min(hits, key=hits.get) != "Body": shown += 1
+    return shown
+
+def calibrate_lip_seal():
+    """Lower-lip centre must rise as much as the upper-lip centre does when the corners lift (lips stay closed)."""
+    global LIP_SEAL, SMILE_ON
+    body = bpy.data.objects["Body"]; r = rig()
+    keep = [(m, m.show_viewport) for o in (body, bpy.data.objects.get("Teeth"), bpy.data.objects.get("Tongue")) if o
+            for m in o.modifiers if m.type in ("MASK", "SUBSURF", "CORRECTIVE_SMOOTH")]
+    for m, _ in keep: m.show_viewport = False                 # vertex indices stay the rest-mesh ones
+    iu, il = _lip_midline(body)
+    def lip_z():
+        dg = bpy.context.evaluated_depsgraph_get(); me = body.evaluated_get(dg).data
+        return me.vertices[iu].co.z, me.vertices[il].co.z
+    for k in ("jaw_close", "lip_seal"):
+        if k in r: del r[k]
+    LIP_SEAL = (0.0, 0.0); old = SMILE_ON
+    SMILE_ON = False; reset(); u0, l0 = lip_z()
+    SMILE_ON = True; reset(); u1, l1 = lip_z()
+    pb = r.pose.bones["oris01"]; pb.matrix = Matrix.Translation(Vector((0, 0, 0.001))) @ pb.matrix
+    bpy.context.view_layer.update(); _, l2 = lip_z()
+    gain = max((l2 - l1) / 0.001, 0.2)                        # lower-lip vertex motion per mm of bone motion
+    need = (u1 - u0) - (l1 - l0)                              # how far the lower lip lags behind the upper
+    LIP_SEAL = (need / gain, 0.0)
+    # close the jaw just enough that no tooth is visible from the front (binary search, 0..5 deg)
+    global JAW_CLOSE
+    lo_a, hi_a = 0.0, 5.0
+    JAW_CLOSE = 0.0; SMILE_ON = True; reset(); shown0 = _teeth_shown()
+    if shown0:
+        for _ in range(6):
+            JAW_CLOSE = (lo_a + hi_a) / 2; reset()
+            if _teeth_shown(): lo_a = JAW_CLOSE
+            else: hi_a = JAW_CLOSE
+        JAW_CLOSE = hi_a + 0.3
+    r["jaw_close"] = JAW_CLOSE; r["lip_seal"] = list(LIP_SEAL)
+    reset(); shown1 = _teeth_shown()
+    for m, v in keep: m.show_viewport = v
+    SMILE_ON = old; reset()
+    return {"upper_rise_mm": round((u1 - u0) * 1000, 2), "lower_rise_mm": round((l1 - l0) * 1000, 2),
+            "gain": round(gain, 2), "oris01_dz_mm": round(LIP_SEAL[0] * 1000, 2),
+            "teeth_rays_before": shown0, "jaw_close_deg": round(JAW_CLOSE, 2), "teeth_rays_after": shown1}
+
+def wpos(name, end="head"):
+    r = rig(); pb = r.pose.bones[name]
+    return r.matrix_world @ (pb.head if end == "head" else pb.tail)
+
+def set_dirs(dirs):
+    """World directions for bones (y-axis). Others keep their pose relative to their parent."""
+    r = rig(); arm = r.data; delta = {}
+    q = [b for b in arm.bones if b.parent is None]; seq = []
+    while q:
+        b = q.pop(0); seq.append(b); q.extend(b.children)
+    for b in seq:
+        pb = r.pose.bones[b.name]; rest = b.matrix_local
+        if b.parent:
+            pd = delta[b.parent.name]; head = pd @ rest.translation; Rp = pd.to_quaternion()
+        else:
+            head = rest.translation.copy(); Rp = Quaternion()
+        R = Rp
+        if b.name in dirs:
+            cur = Rp @ (rest.to_3x3() @ Vector((0, 1, 0))).normalized()
+            R = cur.rotation_difference(Vector(dirs[b.name]).normalized()) @ Rp
+        new = Matrix.Translation(head) @ R.to_matrix().to_4x4() @ rest.to_3x3().to_4x4()
+        pb.matrix = new; bpy.context.view_layer.update()
+        delta[b.name] = new @ rest.inverted()
+
+def twist(bone, axis_world, deg):
+    """Rotate a posed bone (and its children) about a world axis through its head."""
+    r = rig(); pb = r.pose.bones[bone]
+    h = pb.head.copy()
+    R = Matrix.Rotation(math.radians(deg), 4, Vector(axis_world).normalized())
+    pb.matrix = Matrix.Translation(h) @ R @ Matrix.Translation(-h) @ pb.matrix
+    bpy.context.view_layer.update()
+
+def _empty(name, loc):
+    e = bpy.data.objects.new("IKT_" + name, None); bpy.context.scene.collection.objects.link(e)
+    e.location = loc; e.empty_display_size = 0.03
+    return e
+
+LIMB = {"arm.L": ("lowerarm02.L", 4), "arm.R": ("lowerarm02.R", 4), "leg.L": ("lowerleg02.L", 4), "leg.R": ("lowerleg02.R", 4)}
+MID = {"arm.L": "lowerarm01.L", "arm.R": "lowerarm01.R", "leg.L": "lowerleg01.L", "leg.R": "lowerleg01.R"}
+
+def ik(limb, target, pole, want_mid=None):
+    """IK to `target`; the elbow/knee bends toward `pole`. If `want_mid` is given, the pole angle is chosen
+    so the elbow/knee lands closest to it (bone rolls differ, so the right angle is searched in 15 deg steps)."""
+    r = rig(); bone, chain = LIMB[limb]
+    # the "02" bones are twist segments inside the thigh/shin/upper arm/forearm: they must not bend,
+    # otherwise the IK folds the limb in the middle and it looks like an extra joint
+    side = limb[-1]
+    for tb in ({"arm": ("upperarm02", "lowerarm02"), "leg": ("upperleg02", "lowerleg02")}[limb[:3]]):
+        pbt = r.pose.bones[tb + "." + side]
+        pbt.lock_ik_x = pbt.lock_ik_y = pbt.lock_ik_z = True
+    t = _empty(limb, target); p = _empty(limb + "_pole", pole)
+    c = r.pose.bones[bone].constraints.new("IK"); c.target = t; c.chain_count = chain
+    c.pole_target = p; c.use_tail = True
+    ref = Vector(want_mid) if want_mid is not None else Vector(pole)
+    best = None
+    for ang in range(-180, 180, 15):
+        c.pole_angle = math.radians(ang); bpy.context.view_layer.update()
+        mid = wpos(MID[limb]); err = (mid - ref).length
+        if best is None or err < best[0]: best = (err, ang)
+    c.pole_angle = math.radians(best[1]); bpy.context.view_layer.update()
+    return c
+
+def aim(bone, point, up_point=None, up_axis="TRACK_Z"):
+    r = rig(); pb = r.pose.bones[bone]
+    e = _empty(bone + "_aim", point)
+    c = pb.constraints.new("DAMPED_TRACK"); c.target = e; c.track_axis = "TRACK_Y"
+    if up_point is not None:
+        u = _empty(bone + "_up", up_point)
+        c2 = pb.constraints.new("LOCKED_TRACK"); c2.target = u; c2.lock_axis = "LOCK_Y"; c2.track_axis = up_axis
+    bpy.context.view_layer.update()
+
+def flat_foot(side, heading=None, toe_up_deg=0.0):
+    """Plant a foot: keep the foot bone's rest pitch (sole flat on the floor), turn it to `heading` (x, y)."""
+    r = rig(); b = r.data.bones["foot." + side]
+    rest = (r.matrix_world.to_3x3() @ (b.tail_local - b.head_local)).normalized()
+    hz = Vector((rest.x, rest.y, 0)); pitch = math.atan2(-rest.z, hz.length)
+    h = Vector((heading[0], heading[1], 0)).normalized() if heading else hz.normalized()
+    pitch -= math.radians(toe_up_deg)
+    d = (h * math.cos(pitch) + Vector((0, 0, -math.sin(pitch)))).normalized()
+    a = wpos("foot." + side)
+    # which local axis of the foot bone points up (top of the foot) in the rest pose -> keep it up (sole flat)
+    M = (r.matrix_world @ b.matrix_local).to_3x3()
+    cand = {"TRACK_X": M.col[0], "TRACK_NEGATIVE_X": -M.col[0], "TRACK_Z": M.col[2], "TRACK_NEGATIVE_Z": -M.col[2]}
+    up_axis = max(cand, key=lambda k: cand[k].z)
+    aim("foot." + side, a + d * 0.2, up_point=a + Vector((0, 0, 1.0)), up_axis=up_axis)
+
+_CURL_SIGN = {}
+
+def relax_hands(curl=1.0, thumb=0.5):
+    """Natural relaxed fingers: each finger joint flexes toward the palm (sign found per bone once)."""
+    r = rig()
+    for side in ("L", "R"):
+        for f in range(1, 6):
+            for j, base in ((1, 12), (2, 18), (3, 14)):
+                n = "finger%d-%d.%s" % (f, j, side)
+                if n not in r.pose.bones: continue
+                pb = r.pose.bones[n]; pb.rotation_mode = "XYZ"
+                ang = math.radians(base * (thumb if f == 1 else curl) * (1.0 + 0.12 * (f - 2)))
+                if n not in _CURL_SIGN:
+                    # palm side = toward the middle of the hand's own palm normal: test which sign closes the hand
+                    tip0 = r.matrix_world @ pb.tail
+                    wrist = wpos("wrist." + side)
+                    pb.rotation_euler.x = math.radians(20); bpy.context.view_layer.update()
+                    d_pos = (r.matrix_world @ pb.tail - wrist).length
+                    pb.rotation_euler.x = math.radians(-20); bpy.context.view_layer.update()
+                    d_neg = (r.matrix_world @ pb.tail - wrist).length
+                    pb.rotation_euler.x = 0.0
+                    # flexion brings the fingertip closer to the wrist when the whole chain curls; decide on the proximal bone
+                    _CURL_SIGN[n] = 1.0 if d_pos < d_neg else -1.0
+                pb.rotation_euler.x = _CURL_SIGN[n] * ang
+    bpy.context.view_layer.update()
+
+def ground():
+    r = rig(); bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    ob = bpy.data.objects["Body"].evaluated_get(dg); me = ob.to_mesh()
+    mz = min((ob.matrix_world @ v.co).z for v in me.vertices); ob.to_mesh_clear()
+    r.location.z -= mz
+    for o in bpy.data.objects:
+        if o.name.startswith("IKT_"): o.location.z -= mz
+    bpy.context.view_layer.update()
+    return mz
+
+def lowest(names=("Body",)):
+    dg = bpy.context.evaluated_depsgraph_get(); out = {}
+    for n in names:
+        ob = bpy.data.objects[n].evaluated_get(dg); me = ob.to_mesh()
+        out[n] = min((ob.matrix_world @ v.co).z for v in me.vertices); ob.to_mesh_clear()
+    return out
+
+def drop_root(dz):
+    r = rig(); pb = r.pose.bones["root"]
+    pb.matrix = Matrix.Translation((0, 0, -dz)) @ pb.matrix; bpy.context.view_layer.update()
+
+# ------------------------------------------------------------------ poses
+def mountain():
+    reset(); ground()
+
+def tree():
+    reset()
+    drop_root(0.01)
+    set_dirs({"root": (0.0, -1, 0.0)})
+    hipR = wpos("upperleg01.R"); hipL = wpos("upperleg01.L")
+    standR = Vector((hipR.x + 0.02, hipR.y - 0.005, hipR.z - 0.92))          # beyond reach -> straight standing leg
+    ik("leg.R", standR, (hipR.x, -0.6, 0.45))
+    flat_foot("R", (-0.1, -1.0))
+    # left foot sole on the inner right thigh, knee open to the side
+    kneeR = wpos("lowerleg01.R")
+    sole = Vector((hipR.x + 0.075, -0.03, kneeR.z + 0.17))                    # inner right thigh, well above the knee
+    ik("leg.L", sole, (0.65, -0.15, 0.55))
+    aim("foot.L", (sole.x - 0.01, sole.y - 0.02, sole.z - 0.15))
+    shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
+    top = max(shL.z, shR.z) + 0.43
+    ik("arm.L", (0.022, -0.03, top), (0.55, 0.05, shL.z + 0.25))
+    ik("arm.R", (-0.022, -0.03, top), (-0.55, 0.05, shR.z + 0.25))
+    aim("wrist.L", (0.012, -0.03, top + 0.2), up_point=(-1.0, -0.03, top), up_axis="TRACK_X")
+    aim("wrist.R", (-0.012, -0.03, top + 0.2), up_point=(1.0, -0.03, top), up_axis="TRACK_X")
+    ground()
+
+def warrior2():
+    reset()
+    drop = 0.36; drop_root(drop)
+    hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
+    ankleL = Vector((hipL.x + 0.42, -0.02, 0.075)); ankleR = Vector((hipR.x - 0.72, 0.0, 0.075))
+    ik("leg.L", ankleL, (ankleL.x + 0.35, ankleL.y - 0.05, 0.55), want_mid=(ankleL.x, ankleL.y - 0.01, ankleL.z + 0.43))   # knee over the front foot, bending sideways
+    flat_foot("L", (1.0, -0.05))
+    ik("leg.R", ankleR, (ankleR.x * 0.5, -0.8, 0.45))
+    flat_foot("R", (0.25, -1.0))
+    shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
+    ik("arm.L", (shL.x + 0.62, shL.y, shL.z + 0.01), (shL.x + 0.25, shL.y + 0.3, shL.z - 0.1))
+    ik("arm.R", (shR.x - 0.62, shR.y, shR.z + 0.01), (shR.x - 0.25, shR.y + 0.3, shR.z - 0.1))
+    aim("wrist.L", (shL.x + 0.62, shL.y, shL.z + 0.0), up_point=(shL.x + 0.5, shL.y, shL.z - 1), up_axis="TRACK_Z")
+    aim("wrist.R", (shR.x - 0.62, shR.y, shR.z + 0.0), up_point=(shR.x - 0.5, shR.y, shR.z - 1), up_axis="TRACK_Z")
+    twist("neck01", (0, 0, 1), 35); twist("head", (0, 0, 1), 30)   # gaze over the front (left) hand
+    ground()
+
+def downdog():
+    best = None
+    for tilt in range(34, 62, 2):
+        reset(); _downdog(tilt)
+        lo = lowest(("Body",))
+        dg = bpy.context.evaluated_depsgraph_get(); ob = bpy.data.objects["Body"].evaluated_get(dg); me = ob.to_mesh()
+        pts = [ob.matrix_world @ v.co for v in me.vertices]; ob.to_mesh_clear()
+        hand = min(p.z for p in pts if p.y < -0.45); foot = min(p.z for p in pts if p.y > 0.15)
+        if best is None or abs(hand - foot) < best[0]: best = (abs(hand - foot), tilt)
+    reset(); _downdog(best[1]); ground()
+    return best
+
+def _downdog(tilt):
+    a = math.radians(tilt)
+    spine = (0, -math.cos(a), -math.sin(a))
+    set_dirs({"spine05": spine, "spine04": spine, "spine03": spine, "spine02": spine, "spine01": spine,
+              "neck01": (0, -0.55, -0.83), "neck02": (0, -0.5, -0.86), "neck03": (0, -0.45, -0.89), "head": (0, -0.4, -0.92)})
+    shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R"); hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
+    arm_dir = Vector(spine).normalized()
+    reach = 0.56
+    hL = shL + arm_dir * reach + Vector((0.03, 0, 0)); hR = shR + arm_dir * reach + Vector((-0.03, 0, 0))
+    ik("arm.L", hL, (shL.x + 0.4, shL.y, shL.z + 0.3)); ik("arm.R", hR, (shR.x - 0.4, shR.y, shR.z + 0.3))
+    aim("wrist.L", hL + Vector((0.02, -0.15, -0.02)), up_point=hL + Vector((0, 0, 1)), up_axis="TRACK_Z")
+    aim("wrist.R", hR + Vector((-0.02, -0.15, -0.02)), up_point=hR + Vector((0, 0, 1)), up_axis="TRACK_Z")
+    leg_dir = Vector((0, 0.40, -0.92)).normalized()
+    fL = hipL + leg_dir * 0.86; fR = hipR + leg_dir * 0.86
+    ik("leg.L", fL, (hipL.x, hipL.y - 0.6, hipL.z - 0.3)); ik("leg.R", fR, (hipR.x, hipR.y - 0.6, hipR.z - 0.3))
+    aim("foot.L", fL + Vector((0, -0.16, -0.05))); aim("foot.R", fR + Vector((0, -0.16, -0.05)))
+
+def triangle():
+    reset()
+    drop = 0.16; drop_root(drop)
+    set_dirs({"spine05": (0.62, 0, 0.78), "spine04": (0.86, 0, 0.51), "spine03": (0.95, 0, 0.30),
+              "spine02": (0.98, 0, 0.18), "spine01": (0.99, 0, 0.12),
+              "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": (0.97, -0.1, 0.2)})
+    hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
+    aL = Vector((hipL.x + 0.50, -0.02, 0.075)); aR = Vector((hipR.x - 0.50, 0.0, 0.075))
+    ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
+    ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", (0.2, -1.0))
+    shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
+    ik("arm.L", (aL.x - 0.03, -0.07, aL.z + 0.12), (shL.x, shL.y + 0.4, shL.z))
+    ik("arm.R", (shR.x, shR.y - 0.02, shR.z + 0.50), (shR.x, shR.y + 0.4, shR.z + 0.2))
+    aim("wrist.R", (shR.x, shR.y - 0.02, shR.z + 0.8), up_point=(shR.x, shR.y - 1, shR.z + 0.5), up_axis="TRACK_Z")
+    twist("head", (0.95, 0, 0.3), -55)            # look up toward the raised hand
+    ground()
+
+def tadasana():
+    """Mountain pose: standing tall, arms by the sides, palms facing the thighs."""
+    reset()
+    for s_, sg in (("L", 1), ("R", -1)):
+        hp = wpos("upperleg01." + s_)
+        ank = Vector((hp.x * 0.85, hp.y - 0.005, hp.z - 0.90))            # straight leg, foot under the hip
+        ik("leg." + s_, ank, (hp.x, hp.y - 0.6, hp.z - 0.4))
+        flat_foot(s_, (sg * 0.12, -1.0))
+    for s_, sg in (("L", 1), ("R", -1)):
+        sh = wpos("upperarm01." + s_); hp = wpos("upperleg01." + s_)
+        wr = Vector((hp.x + sg * 0.075, sh.y + 0.005, hp.z - 0.07))
+        ik("arm." + s_, wr, (sh.x + sg * 0.1, sh.y + 0.3, (sh.z + wr.z) / 2))
+        aim("wrist." + s_, wr + Vector((sg * 0.005, 0, -0.2)), up_point=wr + Vector((-sg, 0, 0)), up_axis="TRACK_X")
+    relax_hands(1.0)
+    ground()
+
+POSES = {"tadasana": tadasana, "mountain": mountain, "tree": tree, "warrior2": warrior2, "downdog": downdog, "triangle": triangle}
+
+def frame_and_render(path, ang, elev=4, pad=1.12, res=(900, 900), samples=96):
+    sc = bpy.context.scene; dg = bpy.context.evaluated_depsgraph_get(); pts = []
+    for n in ("Body", "Hair", "Bun"):
+        ob = bpy.data.objects[n].evaluated_get(dg); me = ob.to_mesh()
+        pts += [ob.matrix_world @ v.co for v in list(me.vertices)[::5]]; ob.to_mesh_clear()
+    lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+    hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+    c = (lo + hi) / 2
+    a, e = math.radians(ang), math.radians(elev)
+    view = Vector((math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)))
+    right = Vector((math.cos(a), math.sin(a), 0)); up = right.cross(view).normalized()
+    corners = [Vector((x, y, z)) for x in (lo.x, hi.x) for y in (lo.y, hi.y) for z in (lo.z, hi.z)]
+    w_ = max(abs((p - c).dot(right)) for p in corners) * 2; h_ = max(abs((p - c).dot(up)) for p in corners) * 2
+    ar = res[0] / res[1]; need = max(h_, w_ / ar) if ar <= 1 else max(w_, h_ * ar)
+    cam = sc.camera; cam.data.lens = 85; cam.data.sensor_fit = "AUTO"
+    sensor_span = 36 if ar <= 1 else 36 / ar
+    dist = need * pad * cam.data.lens / 36
+    cam.location = c + view * dist
+    cam.rotation_euler = (-view).to_track_quat("-Z", "Y").to_euler()
+    sc.render.resolution_x, sc.render.resolution_y = res; sc.cycles.samples = samples
+    sc.render.filepath = path; bpy.ops.render.render(write_still=True)
