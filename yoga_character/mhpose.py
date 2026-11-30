@@ -237,6 +237,19 @@ def relax_hands(curl=1.0, thumb=0.5):
                     # flexion brings the fingertip closer to the wrist when the whole chain curls; decide on the proximal bone
                     _CURL_SIGN[n] = 1.0 if d_pos < d_neg else -1.0
                 pb.rotation_euler.x = _CURL_SIGN[n] * ang
+    # fingers together: the rest pose has them fanned out, which reads as a tense, clawed hand when the arm hangs
+    for side in ("L", "R"):
+        mid = r.pose.bones.get("finger3-3." + side)
+        for f, deg in ((2, 5.0), (4, 5.0), (5, 10.0)):
+            pb = r.pose.bones.get("finger%d-1.%s" % (f, side)); tip = r.pose.bones.get("finger%d-3.%s" % (f, side))
+            if pb is None or tip is None or mid is None: continue
+            key = pb.name + ":z"
+            if key not in _CURL_SIGN:
+                def gap(a):
+                    pb.rotation_euler.z = math.radians(a); bpy.context.view_layer.update()
+                    return (tip.tail - mid.tail).length
+                _CURL_SIGN[key] = 1.0 if gap(8) < gap(-8) else -1.0
+            pb.rotation_euler.z = _CURL_SIGN[key] * math.radians(deg) * min(1.0, curl)
     bpy.context.view_layer.update()
 
 def ground():
@@ -367,7 +380,26 @@ def tadasana():
     relax_hands(1.0)
     ground()
 
-POSES = {"tadasana": tadasana, "mountain": mountain, "tree": tree, "warrior2": warrior2, "downdog": downdog, "triangle": triangle}
+def stand():
+    """Relaxed stand for turnarounds (as on the reference sheet): feet hip-width apart and slightly turned out, arms
+    hanging a little away from the body with a soft bend at the elbow, fingers curled."""
+    reset()
+    for s_, sg in (("L", 1), ("R", -1)):
+        hp = wpos("upperleg01." + s_)
+        ank = Vector((sg * STAND["foot_x"], hp.y - 0.005, hp.z - 0.90))
+        ik("leg." + s_, ank, (sg * STAND["foot_x"], hp.y - 0.6, hp.z - 0.4))
+        flat_foot(s_, (sg * STAND["toe_out"], -1.0))
+    for s_, sg in (("L", 1), ("R", -1)):
+        sh = wpos("upperarm01." + s_); hp = wpos("upperleg01." + s_)
+        wr = Vector((sg * STAND["hand_x"], sh.y - 0.015, hp.z - STAND["hand_drop"]))
+        ik("arm." + s_, wr, (sh.x + sg * 0.15, sh.y + 0.3, (sh.z + wr.z) / 2))
+        aim("wrist." + s_, wr + Vector((sg * 0.02, -0.03, -0.2)), up_point=wr + Vector((-sg, 0, 0)), up_axis="TRACK_X")
+    relax_hands(1.0)
+    ground()
+
+STAND = dict(foot_x=0.100, toe_out=0.20, hand_x=0.215, hand_drop=0.045)
+
+POSES = {"stand": stand, "tadasana": tadasana, "mountain": mountain, "tree": tree, "warrior2": warrior2, "downdog": downdog, "triangle": triangle}
 
 def frame_and_render(path, ang, elev=4, pad=1.12, res=(900, 900), samples=96):
     sc = bpy.context.scene; dg = bpy.context.evaluated_depsgraph_get(); pts = []

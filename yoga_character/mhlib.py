@@ -49,9 +49,13 @@ def morph(targets):
 
 MOUTH_WIDE = 0.35          # the second reference smiles with a wider mouth (measured: ours was 17 % narrower)
 HEAD_SMALL = 0.25          # slightly smaller head: nearer the 7.5-8 heads tall of the reference
-BUST = 0.28                # cup size (0.22 before the second reference, which is curvier)
-WAIST_SLIM = 0.5
-HIPS_FULL = 0.15
+LEG_LONG = 0.5             # MakeHuman "ideal proportions": 1.0 put the crotch 2.6 % of the height higher than on the reference
+SHOULDER_WIDE = 0.4
+CALF_SHAPE = 0.3
+BUST = 0.44                # cup size (0.22 before the second reference, which is curvier)
+WAIST_SLIM = 0.8
+HIPS_FULL = 0.45
+THIGH_SLIM = 0.7           # slimmer thighs: with the feet hip-width apart the legs separate below the crotch, as on the reference
 EYE_SCALE = 0.8
 EYE_APART = 0.35           # eyes further apart (MakeHuman's default pupil distance is ~53 mm; this adds ~3 mm). The face then
                            # reads narrower: face width / pupil distance drops from +6 % to +2 % of the reference
@@ -78,11 +82,13 @@ DEFAULT_TARGETS = [
     ("macrodetails/universal-female-young-averagemuscle-averageweight.target.gz", 0.85),
     ("macrodetails/universal-female-young-averagemuscle-minweight.target.gz", 0.15),
     ("macrodetails/asian-female-young.target.gz", 1.0),
-    ("macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target.gz", 1.0),
+    ("macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target.gz", LEG_LONG),
+    ("torso/measure-shoulder-dist-incr.target.gz", SHOULDER_WIDE),
+    ("legs/l-lowerleg-muscle-incr.target.gz", CALF_SHAPE), ("legs/r-lowerleg-muscle-incr.target.gz", CALF_SHAPE),
     ("breast/female-young-averagemuscle-averageweight-maxcup-averagefirmness.target.gz", BUST * 0.5),
     ("breast/female-young-averagemuscle-averageweight-maxcup-maxfirmness.target.gz", BUST * 0.5),          # rounder, held by the bra
     ("torso/measure-waist-circ-decr.target.gz", WAIST_SLIM), ("torso/measure-hips-circ-incr.target.gz", HIPS_FULL),
-    ("buttocks/buttocks-volume-incr.target.gz", 0.2),
+    ("buttocks/buttocks-volume-incr.target.gz", 0.0),
     ("breast/breast-point-decr.target.gz", 1.0),
     ("breast/nipple-point-decr.target.gz", 1.0),
     # neck: shorter and a little fuller, like the reference
@@ -124,8 +130,10 @@ DEFAULT_TARGETS = [
     ("neck/measure-neck-circ-decr.target.gz", NECK_SLIM),
     # legs: continuous thigh-knee-calf line (no "extra joint" at the knee), less knock-kneed
     ("legs/measure-knee-circ-incr.target.gz", 0.7),
-    ("legs/measure-thigh-circ-incr.target.gz", 0.55),
-    ("legs/measure-calf-circ-decr.target.gz", 0.15),
+    ("legs/measure-thigh-circ-incr.target.gz", 0.0),
+    ("legs/l-upperleg-fat-decr.target.gz", THIGH_SLIM), ("legs/r-upperleg-fat-decr.target.gz", THIGH_SLIM),
+    ("legs/l-upperleg-scale-horiz-decr.target.gz", THIGH_SLIM * 0.45), ("legs/r-upperleg-scale-horiz-decr.target.gz", THIGH_SLIM * 0.45),
+    ("legs/measure-calf-circ-decr.target.gz", 0.0),
     ("legs/l-leg-valgus-decr.target.gz", 0.35),
     ("legs/r-leg-valgus-decr.target.gz", 0.35),
 ]
@@ -512,7 +520,7 @@ def make_outfit(body, rig):
     def bra_top(c):
         ax = abs(c.x); front = c.y < (yc if c.z < bt + 0.06 else neck_y)
         if front:
-            xin, xout = SX - 0.020, SX + 0.020                                                    # the strap's two edges
+            xin, xout = SX - 0.003, SX + 0.031                                                    # the strap's two edges where it meets the cup
             if ax < xin: return (bt + 0.014) + ((nb - 0.075) - (bt + 0.014)) * (ax / xin) ** 2.6     # round scoop up to the strap
             if ax < xout: return nb - 0.075
             return max(nb - 0.075 - (ax - xout) * 2.4, ua - 0.080)                              # armhole
@@ -540,7 +548,8 @@ def make_outfit(body, rig):
     lg = bpy.data.objects["Leggings"]
     band = lg.data.attributes.new("waistband", "FLOAT", "POINT")
     for v in lg.data.vertices:                      # 1 above the waistband seam, 0 below (rest pose, follows deformation)
-        band.data[v.index].value = min(max((v.co.z - (nv - 0.045)) / 0.004 + 0.5, 0.0), 1.0)
+        seam = nv - 0.045 - 0.022 * max(0.0, 1.0 - abs(v.co.x) / 0.11)       # dips to a V at the centre, front and back
+        band.data[v.index].value = min(max((v.co.z - seam) / 0.004 + 0.5, 0.0), 1.0)
 
 def shot(path, target, dist, ang=0.0, elev=0.0, res=(700, 700), lens=85, samples=64):
     """Render from an orbit angle (0 = front) around a world-space target point."""
@@ -999,6 +1008,12 @@ def realism_materials():
         bp3.invert = True
         nt.links.new(groove.outputs[0], bp3.inputs["Height"]); nt.links.new(bp2.outputs["Normal"], bp3.inputs["Normal"])
         nt.links.new(bp3.outputs["Normal"], b.inputs["Normal"])
+        sd = nt.nodes.new("ShaderNodeMapRange"); sd.inputs[1].default_value = 0.0; sd.inputs[2].default_value = 0.5      # the seam is a shade darker,
+        sd.inputs[3].default_value = 1.0; sd.inputs[4].default_value = 0.6                                           # so its V shape reads from a distance
+        nt.links.new(groove.outputs[0], sd.inputs[0])
+        sm = nt.nodes.new("ShaderNodeMix"); sm.data_type = "RGBA"; sm.blend_type = "MULTIPLY"; sm.inputs[0].default_value = 1.0
+        sm.inputs[6].default_value = b.inputs["Base Color"].default_value
+        nt.links.new(sd.outputs[0], sm.inputs[7]); nt.links.new(sm.outputs[2], b.inputs["Base Color"])
         rg = nt.nodes.new("ShaderNodeMapRange"); rg.inputs[3].default_value = 0.72; rg.inputs[4].default_value = 0.6
         nt.links.new(at.outputs["Fac"], rg.inputs[0]); nt.links.new(rg.outputs[0], b.inputs["Roughness"])
         b.inputs["Sheen Weight"].default_value = 0.6
@@ -1014,7 +1029,7 @@ def realism_materials():
 # ------------------------------------------------------------------ realism: groomed strand hair over the scalp
 
 
-def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.040, push=0.0045, samples=110):
+def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.034, push=0.0045, samples=110):
     """A clean racerback strap: a ribbon that follows the skin from the cup over the shoulder to the back centre."""
     from mathutils.bvhtree import BVHTree
     from mathutils import kdtree, geometry
@@ -1023,11 +1038,13 @@ def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.040, push=0.0045,
         o = Vector((x, -0.6 if front else 0.6, z)); d = Vector((0, 1 if front else -1, 0))
         h = surf.ray_cast(o, d); return h[0]
     top_z = nb + 0.005
-    guide = [onskin(sgn * (sx - 0.004), nb - 0.135, True), onskin(sgn * (sx + 0.002), nb - 0.06, True),
+    # wide apart at the cups, closer together over the shoulders (measured on the reference: about 11 cm and 8.4 cm from
+    # the centre line). Closer to the neck than that and the strap climbs the neck like a halter.
+    guide = [onskin(sgn * (sx + 0.022), nb - 0.135, True), onskin(sgn * (sx + 0.012), nb - 0.06, True),
              None,
              onskin(sgn * (sx - 0.010), nb - 0.025, False), onskin(sgn * 0.034, bt + 0.155, False), onskin(sgn * 0.016, bt + 0.115, False)]
     # over the shoulder: drop a ray from above between front and back
-    h = surf.ray_cast(Vector((sgn * (sx + 0.004), (guide[1].y + guide[3].y) / 2, nb + 0.4)), Vector((0, 0, -1)))
+    h = surf.ray_cast(Vector((sgn * (sx + 0.004), (guide[1].y + guide[3].y) / 2, nb + 0.05)), Vector((0, 0, -1)))   # start below the jaw, so the ray cannot land on the head
     guide[2] = h[0]
     pts = []
     for i in range(samples):
