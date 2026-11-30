@@ -18,9 +18,9 @@ for i, (n, label) in enumerate(N):
 sh.save(P("renders/final_poses.png"))
 faces = [Image.open(P("fin_face_%d.png" % a)).convert("RGB") for a in (0, 30, 70)]
 # character sheet in the layout of the reference: front, side, back and three face views (our renders only)
-sh = Image.new("RGB", (1800 + 500, 1800), "white")
-for i, a in enumerate((0, 90, 180)): sh.paste(Image.open(P("fin_angle_%03d.png" % a)).convert("RGB").resize((600, 900)), (i * 600, 450))
-for i, f in enumerate(faces): sh.paste(f.resize((500, 600)), (1800, i * 600))
+sh = Image.new("RGB", (3 * 720 + 300, 1080), "white")
+for i, a in enumerate((0, 90, 180)): sh.paste(Image.open(P("fin_angle_%03d.png" % a)).convert("RGB").resize((720, 1080), Image.LANCZOS), (i * 720, 0))
+for i, f in enumerate(faces): sh.paste(f.resize((300, 360), Image.LANCZOS), (3 * 720, i * 360))
 sh.save(P("renders/final_sheet.png"))
 # face views next to the reference face (local only: the reference is not in the repository)
 if os.path.exists(P("ref_face_crop.png")):
