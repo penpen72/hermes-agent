@@ -47,7 +47,13 @@ def morph(targets):
             P[i][0] += dx * w; P[i][1] += dy * w; P[i][2] += dz * w
     return P
 
-EYE_SCALE = 0.9
+EYE_SCALE = 0.8
+EYE_APART = 0.35           # eyes further apart (MakeHuman's default pupil distance is ~53 mm; this adds ~3 mm). The face then
+                           # reads narrower: face width / pupil distance drops from +6 % to +2 % of the reference
+EYE_TILT = 0.5             # outer corners a little higher
+EYE_LONG = 0.3             # outer corners further out: almond rather than round
+EYE_AEGYO = 0.25           # slight fullness of the lower lid
+NOSE_REFINE = 1.0          # narrower bridge, tip and wings, slightly higher bridge between the eyes (scales the whole set)
 EYE_ROUND = 0.0            # taller eye opening (above 0 the eyes start to stare)
 EYE_FOLD = 0.35            # above ~0.6 the crease cuts into the lid
 BROW_ANGLE = 0.2
@@ -55,9 +61,9 @@ MOUTH_SMALL = 0.22         # narrower mouth (user request: a smaller mouth); 0.3
 CHEEK_SLIM = 0.0           # the reference has full cheeks; slimming them made the face gaunt
 NECK_SLIM = 0.0            # slimming the neck made it look long and thin under a full face
 MIDFACE_SHORT = 0.4        # shorter nose and a higher mouth: a compact, youthful mid-face
-FACE_SLIM = 0.4            # less facial fat: defined jawline
-V_LINE = 0.0               # forehead-to-chin taper. Aligned with the reference (face_align.py) any taper leaves the
-                           # lower face too narrow: the reference is a full oval, not a V
+FACE_SLIM = 0.55           # less facial fat: defined jawline
+V_LINE = 0.2               # forehead-to-chin taper. Keep it small: at 0.7 (with slim cheeks and a narrowed jaw) the face
+                           # became a triangle that no longer looked human; the reference is a full oval
 CHEEKBONE_NARROW = 0.7     # narrower cheekbones and temples
 FACE_OVAL = 0.5
 FACE_ROUND = 0.2
@@ -89,6 +95,18 @@ DEFAULT_TARGETS = [
     ("ears/l-ear-lobe-incr.target.gz", 0.6), ("ears/r-ear-lobe-incr.target.gz", 0.6),
     ("ears/l-ear-scale-decr.target.gz", 0.35), ("ears/r-ear-scale-decr.target.gz", 0.35),
     ("eyes/l-eye-height2-incr.target.gz", EYE_ROUND), ("eyes/r-eye-height2-incr.target.gz", EYE_ROUND),
+    ("eyes/l-eye-trans-out.target.gz", EYE_APART), ("eyes/r-eye-trans-out.target.gz", EYE_APART),
+    ("eyes/l-eye-corner1-up.target.gz", EYE_TILT), ("eyes/r-eye-corner1-up.target.gz", EYE_TILT),       # corner1 = outer corner
+    ("eyes/l-eye-push1-out.target.gz", EYE_LONG), ("eyes/r-eye-push1-out.target.gz", EYE_LONG),
+    ("eyes/l-eye-bag-incr.target.gz", EYE_AEGYO), ("eyes/r-eye-bag-incr.target.gz", EYE_AEGYO),
+    # nose: width1 = bridge between the eyes, width2 = mid bridge, width3 = wings
+    ("nose/nose-width1-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-width2-decr.target.gz", 0.5 * NOSE_REFINE),
+    ("nose/nose-width3-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-point-width-decr.target.gz", 0.5 * NOSE_REFINE),
+    ("nose/nose-nostrils-width-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-greek-incr.target.gz", 0.3 * NOSE_REFINE),
+    # a cleaner jaw and chin: less fullness under the chin, chin slightly forward, cheek volume a little higher
+    ("chin/chin-jaw-drop-decr.target.gz", 0.6), ("chin/chin-prominent-incr.target.gz", 0.2),
+    ("cheek/l-cheek-trans-up.target.gz", 0.3), ("cheek/r-cheek-trans-up.target.gz", 0.3),
+    ("mouth/mouth-cupidsbow-incr.target.gz", 0.5), ("mouth/mouth-upperlip-height-decr.target.gz", 0.3),
     ("eyes/l-eye-eyefold-concave.target.gz", EYE_FOLD), ("eyes/r-eye-eyefold-concave.target.gz", EYE_FOLD),   # double-eyelid crease
     ("neck/measure-neck-height-decr.target.gz", 0.45),
     ("nose/nose-scale-vert-decr.target.gz", MIDFACE_SHORT), ("mouth/mouth-trans-up.target.gz", MIDFACE_SHORT),
@@ -335,6 +353,7 @@ def build_full(targets=None, height=0.35):
     lash_obj, _ = fit_proxy("Eyelashes", "eyelashes/eyelashes01", P, rig, lash)
     mhface.soften_lashes(lash_obj, body)
     mhface.lash_line(body, lash_obj)
+    mhface.make_lashes(body, rig, lash_obj)
     mhface.gloss_zone(body, rig)
     mhface.skin_zones(body, rig)
     mhface.mouth_inner(body, rig)
@@ -706,7 +725,7 @@ def face_landmarks(P, groups):
     chin = min((v for v in mid if v.y < eyf + 0.01), key=lambda v: v.z).z
     return dict(ez=ez, E=E, nose=nose, mouth=mouth, chin=chin, eyf=eyf)
 
-JAW_NARROW = 0.0           # the lower face narrows by this fraction toward the chin; negative = fuller jaw and cheeks
+JAW_NARROW = 0.03          # the lower face narrows by this fraction toward the chin; negative = fuller jaw and cheeks
 
 def slim_jaw(P, groups):
     """Narrow (or, with a negative amount, fill out) the face smoothly from below the cheekbones to the chin;
@@ -930,16 +949,25 @@ def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.030, push=0.0045,
     ob.parent = rig; md = ob.modifiers.new("Armature", "ARMATURE"); md.object = rig
     md.use_deform_preserve_volume = True
     ob.modifiers.move(ob.modifiers.find("Armature"), 0)
+    # keep the strap on the skin in every pose: skinning alone let it lift off the top of the shoulder (the backdrop
+    # showed through the gap). The ends lie over the bra, where the body is masked, so they are left alone.
+    wg = ob.vertex_groups.new(name="wrap")
+    for i in range(samples):
+        t = i / (samples - 1); w = min(1.0, max(0.0, (t - 0.12) / 0.10)) * min(1.0, max(0.0, (0.92 - t) / 0.10))
+        wg.add([2 * i, 2 * i + 1], w, "REPLACE")
+    sw = ob.modifiers.new("OnSkin", "SHRINKWRAP"); sw.target = body; sw.wrap_method = "NEAREST_SURFACEPOINT"
+    sw.wrap_mode = "ABOVE_SURFACE"; sw.offset = push * 0.6; sw.vertex_group = "wrap"
     sol = ob.modifiers.new("Solid", "SOLIDIFY"); sol.thickness = 0.0025; sol.offset = 1
     sub = ob.modifiers.new("Sub", "SUBSURF"); sub.levels = 1; sub.render_levels = 2
     return ob
 
 # ------------------------------------------------------------------ realism: image-based studio lighting
-KEY_WATTS = 54.0
+KEY_WATTS = 62.0
 EYE_LIGHT_WATTS = 5.0
-PORTRAIT_LIGHTS = {   # name: (position, watts, size). Beauty lighting: a large soft key just left of the camera and a
-    "Key": ((-0.8, -2.9, 2.5), KEY_WATTS, 2.2),      # fill on the other side. A key further to the side shaded one cheek
-    "Fill": ((1.6, -2.6, 1.7), 28.0, 2.5),           # so strongly that the skin looked blotchy.
+PORTRAIT_LIGHTS = {   # name: (position, watts, size). Beauty ("butterfly") lighting: a soft key in front, well above the
+    "Key": ((-0.35, -2.6, 3.2), KEY_WATTS, 1.8),     # face, shapes nose, cheekbones and jaw; a low fill in front lifts the
+    "Fill": ((0.9, -2.8, 1.0), 22.0, 2.5),           # shadows. Further to the side one cheek goes dark and the skin looks blotchy;
+                                                     # much higher and the brows shade the eyes.
     "Rim": ((0.5, 2.5, 2.5), 60.0, 2.0),
     "Back": ((-1.5, 2.5, 1.8), 30.0, 2.5),
 }
@@ -1136,15 +1164,29 @@ def _hairline_deg(cap, ey, ez, side=0):
             k = int(abs(v.co.x) / 0.01); cols[k] = min(cols.get(k, 180.0), _sagittal_deg(v.co, ey, ez))
     return cols
 
+_cap_vnormals = {}          # cap mesh name -> per-triangle vertex normals, for _smooth_normal
+
 def _cap_tree(cap):
     from mathutils.bvhtree import BVHTree
     bmc = bmesh.new(); bmc.from_mesh(cap.data); bmesh.ops.triangulate(bmc, faces=bmc.faces[:])
+    bmc.normal_update(); bmc.faces.index_update()
     tris = [(f.verts[0].co.copy(), f.verts[1].co.copy(), f.verts[2].co.copy()) for f in bmc.faces]
+    _cap_vnormals[cap.name] = (tris, [tuple(v.normal.copy() for v in f.verts) for f in bmc.faces])
     tree = BVHTree.FromBMesh(bmc); bmc.free()
     areas = [((b - a).cross(c - a)).length / 2 for a, b, c in tris]
     cum, acc = [], 0.0
     for a in areas: acc += a; cum.append(acc / sum(areas))
     return tris, cum, tree
+
+def _smooth_normal(cap, hit):
+    """Normal at a BVH hit on the cap, interpolated from the vertex normals. The flat face normal the BVH returns tilts
+    away from the centre line on both sides of the head; hair lifted along it left an empty slit over the midline."""
+    from mathutils.interpolate import poly_3d_calc
+    tris, vn = _cap_vnormals[cap.name]
+    if hit[2] is None: return hit[1]
+    w = poly_3d_calc(tris[hit[2]], hit[0]); na, nb, nc = vn[hit[2]]
+    n = na * w[0] + nb * w[1] + nc * w[2]
+    return n.normalized() if n.length > 1e-9 else hit[1]
 
 def _sample(tris, cum, rnd):
     import bisect
@@ -1152,6 +1194,8 @@ def _sample(tris, cum, rnd):
     u, v = rnd.random(), rnd.random()
     if u + v > 1: u, v = 1 - u, 1 - v
     return t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * v
+
+HAIR_VOLUME = 1.5          # how far the combed-back hair stands off the scalp (1 = close to the head)
 
 def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
     """Soft updo: strands combed from the hairline toward the bun, lifted off the scalp for volume,
@@ -1193,24 +1237,24 @@ def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
             continue                                                       # angle is negative, which used to leave the nape bare
         hit = surf.find_nearest(p0)
         if hit[0] is None: continue
-        p, nrm = hit[0], hit[1]
+        p, nrm = hit[0], _smooth_normal(cap, hit)
         jit, phase = clumps[rnd.randrange(len(clumps))]
         crown = 1.0 + 1.5 * max(0.0, min(1.0, (p.z - (ez + 0.07)) / 0.06))  # more volume on top
-        lift = rnd.uniform(0.0025, 0.0060) * crown
+        lift = rnd.uniform(0.0025, 0.0060) * crown * HAIR_VOLUME
         pts = [p + nrm * 0.0003]; k = 0                      # rooted on the scalp, rising into the lifted volume
         while k < 45:
             to_bun = bc - p
             if to_bun.length < br * 1.05: break
-            h = surf.find_nearest(p); nrm = h[1] if h[0] is not None else Vector((0, 0, 1))
+            h = surf.find_nearest(p); nrm = _smooth_normal(cap, h) if h[0] is not None else Vector((0, 0, 1))
             d = to_bun - nrm * to_bun.dot(nrm)
             if d.length < 1e-6: break
             d = (d.normalized() + jit * 0.3).normalized()
             side = d.cross(nrm).normalized()
             p = p + d * 0.011
             h = surf.find_nearest(p)
-            if h[0] is not None: p, nrm = h[0], h[1]
+            if h[0] is not None: p, nrm = h[0], _smooth_normal(cap, h)
             wave = side * 0.0011 * math.sin(k * 0.75 + phase)
-            pts.append(p + nrm * (lift + 0.0011 * k) * crown * min(1.0, (k + 1) / 3.0) + wave)
+            pts.append(p + nrm * (lift + 0.0011 * HAIR_VOLUME * k) * crown * min(1.0, (k + 1) / 3.0) + wave)
             k += 1
         if len(pts) < 3: continue
         a0 = rnd.uniform(0, 2 * math.pi); tilt = rnd.uniform(-0.6, 0.6)
@@ -1336,7 +1380,7 @@ def make_curve_bangs(body, rig, n=4200, seed=3):
             phi = phi0 + (phig - phi0) * clump + sweep * t ** power + fluff * t
             hit, d = at(phi, join.z - L * t)
             if hit is None: break
-            lift = 0.0018 + 0.0032 * math.sin(min(t * 1.6, 1.0) * math.pi / 2) + 0.0012 * t ** 3 + join_lift * (1 - t) ** 2
+            lift = 0.0015 + 0.0045 * math.sin(math.pi * t ** 0.85) * (1 - 0.25 * t) + join_lift * (1 - t) ** 2     # rounded: out at mid-length, tips curl back in
             q = hit + d * lift; pts.append((q.x, q.y, q.z))
         if len(pts) < over + 4: continue
         sizes.append(len(pts)); m_ = len(pts) - 1

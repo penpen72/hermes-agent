@@ -18,15 +18,16 @@ LIP_STRENGTH = 0.72
 LIP_ROUGHNESS = 0.30
 SKIN_FLAT = (0.80, 0.48, 0.32)            # mean linear skin tone of the texture's cheeks
 SKIN_EVEN = 0.60                          # how far the face is evened out toward SKIN_FLAT (the texture has baked shading)
-BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.60
+BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.75
 EYE_SHADE_TINT, EYE_SHADE_STRENGTH = (0.92, 0.85, 0.83), 0.55
 LINER_COLOR, LINER_STRENGTH = (0.035, 0.020, 0.014), 1.0     # soft dark-brown line along the upper lashes
 BROW_POWDER_TINT, BROW_POWDER_STRENGTH = (0.62, 0.50, 0.44), 0.45
-GLOSS_DROP = 0.10                         # roughness removed where the skin is naturally shinier
+GLOSS_DROP = 0.20                         # roughness removed where the skin is naturally shinier
 SKIN_BASE_ROUGHNESS = None                # None keeps the noise-driven roughness from mhlib.realism_materials
 IRIS_HSV = (0.53, 0.85, 1.05)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
 SCLERA_GAIN = (1.32, 1.30, 1.28)
-LOWER_LASH_ALPHA, UPPER_LASH_ALPHA = 0.20, 1.25
+LOWER_LASH_ALPHA, UPPER_LASH_ALPHA = 0.10, 0.45     # the textured lash cards stay only as a soft base under the strand lashes
+LASHES = dict(upper=130, lower=36, upper_len=0.92, lower_len=0.55, radius=0.000070, curl=0.0016, clump=0.55)
 
 
 def _principled(m):
@@ -214,6 +215,75 @@ def soften_lashes(lash, body):
     for l in list(b.inputs["Base Color"].links): nt.links.remove(l)
     b.inputs["Base Color"].default_value = (0.012, 0.008, 0.006, 1)
     return int(sum(flags))
+
+
+def _lash_grid(isl, bvh):
+    """Rows of one lash card strip (a quad grid), root row first; columns run from the inner to the outer eye corner."""
+    iset = set(isl)
+    nb = {v: [e.other_vert(v) for e in v.link_edges if e.other_vert(v) in iset] for v in isl}
+    corners = sorted((v for v in isl if len(nb[v]) == 2), key=lambda v: bvh.find_nearest(v.co)[3])
+    if len(corners) != 4: return None
+    def side(start, first):                                        # along the outline to the next corner
+        path = [start, first]
+        while len(nb[path[-1]]) != 2:
+            cur, prev = path[-1], path[-2]
+            path.append(next(e.other_vert(cur) for e in cur.link_edges if e.is_boundary and e.other_vert(cur) is not prev))
+        return path
+    rows = [max((side(corners[0], n) for n in nb[corners[0]]), key=len)]     # the long side through the corner nearest the lid
+    seen = set(rows[0])
+    while True:
+        nxt = []
+        for v in rows[-1]:
+            cand = [n for n in nb[v] if n not in seen]
+            if len(cand) != 1: nxt = None; break
+            nxt.append(cand[0])
+        if not nxt: break
+        seen.update(nxt); rows.append(nxt)
+    if abs(rows[0][0].co.x) > abs(rows[0][-1].co.x): rows = [r[::-1] for r in rows]
+    return rows if len(rows) >= 3 else None
+
+
+def make_lashes(body, rig, lash, seed=5):
+    """Real lashes: tapered strands that follow the surface of the MakeHuman lash cards (so root line, direction and
+    curve fit the lids), gathered in small clumps, longest two thirds of the way out. Lower lashes are few and short."""
+    import random, mhlib
+    from mathutils.bvhtree import BVHTree
+    rnd = random.Random(seed); ez, ey = mhlib.eye_level(body); L = LASHES
+    bmb = bmesh.new(); bmb.from_mesh(body.data); bvh = BVHTree.FromBMesh(bmb); bmb.free()
+    bm = bmesh.new(); bm.from_mesh(lash.data)
+    pos, rad, sizes, lengths = [], [], [], []
+    for isl in _islands(bm):
+        grid = _lash_grid(isl, bvh)
+        if grid is None: continue
+        upper = sum(v.co.z for v in isl) / len(isl) > ez
+        R, cols = len(grid), len(grid[0]); n = L["upper"] if upper else L["lower"]
+        def card(uu, rr):                                          # bilinear point on the card
+            uu = min(max(uu, 0.0), cols - 1.001); rr = min(max(rr, 0.0), R - 1.001)
+            i, k = int(uu), int(rr); fu, fr = uu - i, rr - k
+            return grid[k][i].co.lerp(grid[k][i + 1].co, fu).lerp(grid[k + 1][i].co.lerp(grid[k + 1][i + 1].co, fu), fr)
+        made = 0
+        while made < n:
+            f = rnd.random(); u = f * (cols - 1)
+            if rnd.random() > 0.25 + 0.75 * _smooth(f, 0.0, 0.22): continue             # sparse at the inner corner
+            uc = (round(u * 2.0 + rnd.uniform(-0.3, 0.3))) / 2.0                           # clump centre: about two per card column
+            reach = (0.62 + 0.38 * _smooth(f, 0.0, 0.6) - 0.14 * _smooth(f, 0.78, 1.0)) * rnd.uniform(0.82, 1.08)
+            reach *= L["upper_len"] if upper else L["lower_len"]
+            steps = 6; pts = []
+            for k in range(steps):
+                t = k / (steps - 1)
+                q = card(u + (uc - u) * L["clump"] * t, t * (R - 1) * reach)
+                q = q + Vector((0, -0.0003 * t, (L["curl"] if upper else -0.3 * L["curl"]) * t * t))     # a little extra curl
+                pts.append(q)
+            lengths.append(sum((pts[k + 1] - pts[k]).length for k in range(steps - 1)))
+            sizes.append(steps); r0 = L["radius"] * (1.0 if upper else 0.6) * rnd.uniform(0.8, 1.1)
+            for k, q in enumerate(pts): pos.extend(q); rad.append(r0 * (1 - 0.86 * k / (steps - 1)))
+            made += 1
+    bm.free()
+    if not sizes: return None
+    print("lashes", len(sizes), "mean length mm %.1f" % (1000 * sum(lengths) / len(lengths)))
+    m = bpy.data.materials.new("LashMat"); m.use_nodes = True; b = _principled(m)      # opaque and near black: the hair shader lets
+    b.inputs["Base Color"].default_value = (0.012, 0.008, 0.006, 1); b.inputs["Roughness"].default_value = 0.45   # light through such thin strands and they turn pale brown
+    return mhlib._curves("Lashes", sizes, pos, rad, m, rig)
 
 
 # ------------------------------------------------------------------ mouth

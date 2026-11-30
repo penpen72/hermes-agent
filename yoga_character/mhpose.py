@@ -25,7 +25,7 @@ EYES = {    # soft, friendly eyes (always on): orbicularis03 = upper lid, orbicu
     "orbicularis03": (0.0, 0.0, -0.0002),       # upper lid just touches the top of the iris (no staring, not sleepy)
     "orbicularis04": (0.0, 0.0, 0.0008),        # lower lid lifts a touch (smiling eyes)
 }
-SMILE_AMOUNT = 0.4                              # a slight, closed-mouth smile
+SMILE_AMOUNT = 0.55                             # a slight, closed-mouth smile
 
 SMILE_ON = True
 
