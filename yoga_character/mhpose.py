@@ -380,10 +380,28 @@ def tadasana():
     relax_hands(1.0)
     ground()
 
+def drop_shoulders(deg):
+    """Let the shoulders down: rotate each clavicle about whichever local axis lowers the shoulder joint most."""
+    r = rig()
+    for side in ("L", "R"):
+        pb = r.pose.bones.get("clavicle." + side)
+        if pb is None: continue
+        pb.rotation_mode = "XYZ"; key = pb.name + ":drop"
+        if key not in _CURL_SIGN:
+            best = None
+            for axis in range(3):
+                for sg in (1.0, -1.0):
+                    pb.rotation_euler = (0, 0, 0); pb.rotation_euler[axis] = sg * math.radians(6); bpy.context.view_layer.update()
+                    z = wpos("upperarm01." + side).z
+                    if best is None or z < best[0]: best = (z, axis, sg)
+            pb.rotation_euler = (0, 0, 0); _CURL_SIGN[key] = best[1:]
+        axis, sg = _CURL_SIGN[key]; pb.rotation_euler = (0, 0, 0); pb.rotation_euler[axis] = sg * math.radians(deg)
+    bpy.context.view_layer.update()
+
 def stand():
-    """Relaxed stand for turnarounds (as on the reference sheet): feet hip-width apart and slightly turned out, arms
-    hanging a little away from the body with a soft bend at the elbow, fingers curled."""
-    reset()
+    """Relaxed stand for turnarounds (as on the reference sheet): feet hip-width apart and slightly turned out, shoulders
+    down, arms hanging a little away from the body with a soft bend at the elbow, fingers curled."""
+    reset(); drop_shoulders(STAND["shoulder_drop"])
     for s_, sg in (("L", 1), ("R", -1)):
         hp = wpos("upperleg01." + s_)
         ank = Vector((sg * STAND["foot_x"], hp.y - 0.005, hp.z - 0.90))
@@ -397,7 +415,7 @@ def stand():
     relax_hands(1.0)
     ground()
 
-STAND = dict(foot_x=0.100, toe_out=0.20, hand_x=0.215, hand_drop=0.045)
+STAND = dict(foot_x=0.100, toe_out=0.20, hand_x=0.215, hand_drop=0.045, shoulder_drop=5.0)
 
 POSES = {"stand": stand, "tadasana": tadasana, "mountain": mountain, "tree": tree, "warrior2": warrior2, "downdog": downdog, "triangle": triangle}
 

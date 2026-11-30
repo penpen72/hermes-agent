@@ -51,8 +51,9 @@ MOUTH_WIDE = 0.35          # the second reference smiles with a wider mouth (mea
 HEAD_SMALL = 0.25          # slightly smaller head: nearer the 7.5-8 heads tall of the reference
 LEG_LONG = 0.5             # MakeHuman "ideal proportions": 1.0 put the crotch 2.6 % of the height higher than on the reference
 SHOULDER_WIDE = 0.4
+ARM_SLIM = 0.5            # slimmer arms and less deltoid: the shoulders read rounded and bulky otherwise
 CALF_SHAPE = 0.3
-BUST = 0.44                # cup size (0.22 before the second reference, which is curvier)
+BUST = 0.62                # cup size (0.22 before the second reference, which is curvier)
 WAIST_SLIM = 0.8
 HIPS_FULL = 0.48
 THIGH_SLIM = 1.0           # slimmer thighs: with the feet hip-width apart the legs separate below the crotch, as on the reference
@@ -84,12 +85,15 @@ DEFAULT_TARGETS = [
     ("macrodetails/asian-female-young.target.gz", 1.0),
     ("macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target.gz", LEG_LONG),
     ("torso/measure-shoulder-dist-incr.target.gz", SHOULDER_WIDE),
+    ("arms/l-upperarm-shoulder-muscle-decr.target.gz", ARM_SLIM), ("arms/r-upperarm-shoulder-muscle-decr.target.gz", ARM_SLIM),
+    ("arms/l-upperarm-fat-decr.target.gz", ARM_SLIM), ("arms/r-upperarm-fat-decr.target.gz", ARM_SLIM),
+    ("arms/l-lowerarm-fat-decr.target.gz", ARM_SLIM * 0.6), ("arms/r-lowerarm-fat-decr.target.gz", ARM_SLIM * 0.6),
     ("legs/l-lowerleg-muscle-incr.target.gz", CALF_SHAPE), ("legs/r-lowerleg-muscle-incr.target.gz", CALF_SHAPE),
     ("breast/female-young-averagemuscle-averageweight-maxcup-averagefirmness.target.gz", BUST * 0.5),
     ("breast/female-young-averagemuscle-averageweight-maxcup-maxfirmness.target.gz", BUST * 0.5),          # rounder, held by the bra
     ("torso/measure-waist-circ-decr.target.gz", WAIST_SLIM), ("torso/measure-hips-circ-incr.target.gz", HIPS_FULL),
     ("buttocks/buttocks-volume-incr.target.gz", 0.0),
-    ("breast/breast-point-decr.target.gz", 1.0),
+    ("breast/breast-point-decr.target.gz", 1.0), ("breast/breast-volume-vert-up.target.gz", 0.35),     # lifted, as in a sports bra
     ("breast/nipple-point-decr.target.gz", 1.0),
     # neck: shorter and a little fuller, like the reference
     # eyes a little larger (the face fit leaves the eye area untouched)
@@ -329,12 +333,40 @@ def build(targets=None):
     bm = bmesh.new(); bm.from_mesh(body.data)
     bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
     bm.to_mesh(body.data); bm.free()
+    spine_groove(body, rig)
     skin = tex_material("Skin", os.path.join(ASSETS, "skins/young_asian_female/young_lightskinned_female_diffuse3.png"), rough=0.45, sss=0.15)
     body.data.materials.append(skin)
     if LIKENESS and PHOTO_DETAIL: photo_uv_and_mask(body, rig, P, groups)
     sub = body.modifiers.new("Sub", "SUBSURF"); sub.levels = 1; sub.render_levels = 2
     _cache["P"] = P
     return body, rig, P
+
+SPINE_GROOVE = (0.0035, 0.0018, 0.011)   # depth at the lower back, depth between the shoulder blades, half width (m)
+
+def spine_groove(body, rig):
+    """The groove of the spine down the middle of the back: the erector muscles stand either side of it. MakeHuman's
+    back is smooth, which reads as a doll from behind. Deepest at the small of the back, shallow between the shoulders."""
+    lo, up, w = SPINE_GROOVE
+    B = rig.data.bones; z_low = B["spine04"].head_local.z; z_high = B["neck01"].head_local.z - 0.02
+    z_waist = B["spine03"].head_local.z
+    vs = body.data.vertices
+    back_y = {}                                                   # the back's midline, per 1 cm of height
+    for v in vs:
+        c = v.co
+        if abs(c.x) < 0.006 and z_low - 0.02 < c.z < z_high + 0.02:
+            k = int(c.z * 100); back_y[k] = max(back_y.get(k, -9.0), c.y)
+    n = 0
+    for v in vs:
+        c = v.co
+        if not (z_low < c.z < z_high) or abs(c.x) > 3 * w: continue
+        by = back_y.get(int(c.z * 100))
+        if by is None or c.y < by - 0.035: continue               # back surface only
+        t = (c.z - z_low) / (z_high - z_low)
+        fade = math.sin(math.pi * min(1.0, t / 0.12)) if t < 0.12 else (1.0 if t < 0.85 else math.cos(0.5 * math.pi * (t - 0.85) / 0.15))
+        depth = (lo + (up - lo) * min(1.0, max(0.0, (c.z - z_waist) / (z_high - z_waist)))) * max(0.0, fade)
+        c.y -= depth * math.exp(-(c.x / w) ** 2); n += 1
+    body.data.update()
+    return n
 
 # ------------------------------------------------------------------ full character
 def _islands_keep(obj, keep):
@@ -510,6 +542,76 @@ def landmarks(body, rig):
     L["yc"] = (min(sl) + max(sl)) / 2
     return L
 
+def bridge_bra(bra, rig, bt, recess=0.007):
+    """A sports bra does not follow the cleavage or the fold under the bust: its fabric is stretched across both.
+    Front vertices of the shell are pulled forward onto (1) a level line between the fullest points of the two cups and
+    (2) a soft run from the fullest point of each cup down to the band. Near the neckline the pull fades, so the edge
+    stays on the skin. The fullest points are found on the shell itself (the breast bones' tips sit well outside them)."""
+    from mathutils.bvhtree import BVHTree
+    z_band = bt - 0.060
+    me = bra.data
+    def tree():
+        bm = bmesh.new(); bm.from_mesh(me); t = BVHTree.FromBMesh(bm); bm.free(); return t
+    def front_y(t, x, z):
+        h = t.ray_cast(Vector((x, -1.0, z)), Vector((0, 1, 0))); return h[0].y if h[0] is not None else None
+    front = [v for v in me.vertices if v.normal.y < -0.2 and abs(v.co.x) < 0.17 and z_band - 0.01 < v.co.z < bt + 0.09]
+    xs = [0.030 + 0.003 * i for i in range(31)]
+    t = tree(); rows = {}
+    for v in front:                                               # (1) across the cleavage, per height
+        k = round(v.co.z, 3)
+        if k not in rows:
+            best = None
+            for x in xs:
+                yl, yr = front_y(t, x, k), front_y(t, -x, k)
+                if yl is None or yr is None: continue
+                y = (yl + yr) / 2
+                if best is None or y < best[1]: best = (x, y)
+            rows[k] = best
+        if rows[k] is None or abs(v.co.x) >= rows[k][0]: continue
+        xa, ya = rows[k]; u = abs(v.co.x) / xa; edge = bt + 0.030                  # edge: the neckline's lowest point
+        fade = max(0.0, min(1.0, (edge - v.co.z) / 0.03)); fade = fade * fade * (3 - 2 * fade)
+        target = ya + recess * (1 - u * u)
+        if v.co.y > target: v.co.y += (target - v.co.y) * fade
+    me.update(); t = tree(); cols = {}
+    zs = [z_band + 0.003 * i for i in range(int((bt + 0.04 - z_band) / 0.003))]
+    for v in front:                                               # (2) from the fullest point down to the band, per column
+        k = round(v.co.x, 3)
+        if k not in cols:
+            ys = [(z, front_y(t, k, z)) for z in zs]; ys = [(z, y) for z, y in ys if y is not None]
+            if not ys: cols[k] = None; continue
+            za, ya = min(ys, key=lambda q: q[1]); yb = front_y(t, k, z_band)
+            cols[k] = (za, ya, yb) if yb is not None and za > z_band + 0.01 else None
+        if cols[k] is None or v.co.z >= cols[k][0]: continue
+        za, ya, yb = cols[k]; s_ = min(1.0, max(0.0, (za - v.co.z) / (za - z_band)))
+        target = ya + (yb - ya) * s_ ** 1.6                       # a soft curve, not a crease
+        if v.co.y > target: v.co.y = target
+    # (3) above the fullest point the fabric runs straight up to the top edge (the skin under it is hollow there)
+    me.update(); t = tree(); tops = {}
+    for v in front:
+        k = round(v.co.x, 3)
+        if cols.get(k) is None or v.co.z <= cols[k][0]: continue
+        if k not in tops:
+            zt_ = max((u.co.z for u in front if abs(u.co.x - v.co.x) < 0.004), default=None)
+            tops[k] = (zt_, front_y(t, k, zt_ - 0.002)) if zt_ is not None else None
+        if tops[k] is None or tops[k][1] is None: continue
+        za, ya, _ = cols[k]; zt_, yt = tops[k]
+        if zt_ - za < 0.01: continue
+        s_ = (v.co.z - za) / (zt_ - za); target = ya + (yt - ya) * s_ ** 1.3
+        if v.co.y > target: v.co.y = target
+    me.update()
+
+
+def cover(obj, under, gap=0.002, normal_y=-0.2):
+    """Pull the front of obj forward so that it lies at least gap in front of the object under it (the band over the bra)."""
+    from mathutils.bvhtree import BVHTree
+    bm = bmesh.new(); bm.from_mesh(under.data); t = BVHTree.FromBMesh(bm); bm.free()
+    for v in obj.data.vertices:
+        if v.normal.y > normal_y: continue
+        h = t.ray_cast(Vector((v.co.x, -1.0, v.co.z)), Vector((0, 1, 0)))
+        if h[0] is not None and v.co.y > h[0].y - gap: v.co.y = h[0].y - gap
+    obj.data.update()
+
+
 def make_outfit(body, rig):
     L = landmarks(body, rig); bt, nb, nv, ft, ua, yc = (L[k] for k in ("bt", "nb", "nv", "ft", "ua", "yc"))
     bra_m = _fabric("Bra", (176, 108, 120), 0.7, 0.35)
@@ -520,13 +622,16 @@ def make_outfit(body, rig):
     def bra_top(c):
         ax = abs(c.x); front = c.y < (yc if c.z < bt + 0.06 else neck_y)
         if front:
-            xin, xout = SX - 0.003, SX + 0.031                                                    # the strap's two edges where it meets the cup
-            if ax < xin: return (bt + 0.014) + ((nb - 0.075) - (bt + 0.014)) * (ax / xin) ** 2.6     # round scoop up to the strap
+            xin, xout = SX + 0.002, SX + 0.030                                                    # the strap's two edges where it meets the cup
+            if ax < xin: return (bt + 0.030) + ((nb - 0.075) - (bt + 0.030)) * (ax / xin) ** 1.9     # round scoop up to the strap
             if ax < xout: return nb - 0.075
-            return max(nb - 0.075 - (ax - xout) * 2.4, ua - 0.080)                              # armhole
-        t_ = max(0.0, min(1.0, (0.066 - ax) / 0.040)); stem = bt + 0.075 + 0.090 * t_ * t_ * (3 - 2 * t_)   # racerback: a centre column with hollowed sides
-        if ax < SX: return stem
-        return max(bt + 0.075 - (ax - SX) * 1.0, ua - 0.080)
+            return max(nb - 0.075 - (ax - xout) * 2.4, ua - 0.092)                              # armhole
+        # racerback: a narrow centre column, then a deep rounded cut-out over each shoulder blade, rising to the armpit
+        col, low_x, side_x, low = 0.019, 0.064, 0.125, bt + 0.008
+        if ax < col: return bt + 0.165
+        if ax < low_x: t_ = (ax - col) / (low_x - col); return low + (bt + 0.165 - low) * math.sqrt(max(0.0, 1 - t_ * t_))
+        if ax < side_x: t_ = (ax - low_x) / (side_x - low_x); return low + (ua - 0.092 - low) * t_ * t_ * (3 - 2 * t_)
+        return ua - 0.092
     # smooth the nipples out of the body surface (always under the bra)
     bmn = bmesh.new(); bmn.from_mesh(body.data)
     for side in ("L", "R"):
@@ -540,8 +645,10 @@ def make_outfit(body, rig):
     bmn.to_mesh(body.data); bmn.free()
     tips = [(rig.data.bones["breast." + k].tail_local.copy(), 0.075) for k in "LR"]
     shell(body, "Bra", bra_m, bt - 0.090, nb - 0.05, bra_top, xmax=0.19, push=0.004, exclude=ARM, smooth=90, free_spots=tips)
+    bridge_bra(bpy.data.objects["Bra"], rig, bt)
     for sgn in (1, -1): strap(body, rig, bra_m, sgn, SX, bt, nb, yc, neck_y)
     shell(body, "BraBand", bra_m, bt - 0.093, bt - 0.060, None, xmax=0.19, push=0.0085, thick=0.003, exclude=ARM, smooth=3)
+    cover(bpy.data.objects["BraBand"], bpy.data.objects["Bra"])      # the cups are stretched forward: the band must not cut into them
     crotch = (rig.data.bones["upperleg01.L"].head_local + rig.data.bones["upperleg01.R"].head_local) / 2 + Vector((0, 0, -0.07))
     shell(body, "Leggings", leg_m, ft + 0.033, nv + 0.03, None, xmax=0.26, push=0.003,
           free_spots=[(crotch, 0.055)], smooth=25)      # a wider free-smoothing zone bridged the gap between the upper thighs
@@ -964,7 +1071,7 @@ def realism_materials():
     # skin: pores + unevenness, varied roughness, stronger subsurface
     m = bpy.data.materials["Skin"]; nt = m.node_tree; b = principled(m)
     tc = nt.nodes.new("ShaderNodeTexCoord")
-    _bump_chain(nt, b, [(55.0, 0.05, 0.002, 4.0, tc.outputs["UV"]), (900.0, 0.12, 0.0004, 2.0, tc.outputs["UV"])])
+    _bump_chain(nt, b, [(55.0, 0.05, 0.002, 4.0, tc.outputs["UV"]), (900.0, 0.06, 0.0004, 2.0, tc.outputs["UV"])])   # stronger pores sparkled along the silhouette
     rn = nt.nodes.new("ShaderNodeTexNoise"); rn.inputs["Scale"].default_value = 40.0; nt.links.new(tc.outputs["UV"], rn.inputs["Vector"])
     rr = nt.nodes.new("ShaderNodeMapRange"); rr.inputs[3].default_value = 0.38; rr.inputs[4].default_value = 0.58
     nt.links.new(rn.outputs["Fac"], rr.inputs[0]); nt.links.new(rr.outputs[0], b.inputs["Roughness"])
@@ -1029,7 +1136,7 @@ def realism_materials():
 # ------------------------------------------------------------------ realism: groomed strand hair over the scalp
 
 
-def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.034, push=0.0045, samples=110):
+def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.028, push=0.0045, samples=110):
     """A clean racerback strap: a ribbon that follows the skin from the cup over the shoulder to the back centre."""
     from mathutils.bvhtree import BVHTree
     from mathutils import kdtree, geometry
