@@ -4,8 +4,8 @@ V = mathutils.Vector
 mhpose.reset(); mhpose.ground(); mpskel.build()
 for o in bpy.data.objects:
     if o.name.startswith("MP_"): o.hide_render = True
-for a in (0, 45, 90, 135, 180, 270):
-    mhpose.reset(); mhpose.relax_hands(1.0); mhpose.ground()
+for a in (0, 45, 90, 135, 180, 270):          # turnaround in a relaxed stand, arms by the sides (as on the reference sheet)
+    mhpose.POSES["tadasana"]()
     mhpose.frame_and_render("@@WS@@/fin_angle_%03d.png" % a, a, elev=3, pad=1.05, res=(600, 900), samples=128)
 views = {"tadasana": (0, 3), "tree": (15, 4), "warrior2": (0, 4), "triangle": (8, 4), "downdog": (90, 3)}
 for n, (a, el) in views.items():

@@ -12,11 +12,12 @@ built from the texture itself and from rest-pose vertex masks, so nothing can sm
 import bpy, bmesh, math, os
 from mathutils import Vector
 
-SKIN_TINT = (0.92, 1.03, 1.14)            # linear multiplier on the MakeHuman skin texture (fair, warm like the reference)
+SKIN_TINT = (1.02, 1.06, 1.21)            # linear multiplier on the MakeHuman skin texture (fair, warm like the reference)
 LIP_COLOR = (0.50, 0.13, 0.135)           # linear rose the lips are pulled toward
 LIP_STRENGTH = 0.72
 LIP_ROUGHNESS = 0.30
 SKIN_FLAT = (0.80, 0.48, 0.32)            # mean linear skin tone of the texture's cheeks
+BODY_EVEN = 0.35                          # same evening-out for the body skin, so face and body have one tone
 SKIN_EVEN = 0.60                          # how far the face is evened out toward SKIN_FLAT (the texture has baked shading)
 BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.75
 EYE_SHADE_TINT, EYE_SHADE_STRENGTH = (0.92, 0.85, 0.83), 0.55
@@ -24,7 +25,7 @@ LINER_COLOR, LINER_STRENGTH = (0.035, 0.020, 0.014), 1.0     # soft dark-brown l
 BROW_POWDER_TINT, BROW_POWDER_STRENGTH = (0.62, 0.50, 0.44), 0.45
 GLOSS_DROP = 0.16                         # roughness removed where the skin is naturally shinier
 SKIN_BASE_ROUGHNESS = None                # None keeps the noise-driven roughness from mhlib.realism_materials
-IRIS_HSV = (0.53, 0.85, 1.05)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
+IRIS_HSV = (0.53, 0.95, 1.45)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
 SCLERA_GAIN = (1.32, 1.30, 1.28)
 LOWER_LASH_ALPHA, UPPER_LASH_ALPHA = 0.10, 0.45     # the textured lash cards stay only as a soft base under the strand lashes
 LASHES = dict(upper=130, lower=36, upper_len=0.92, lower_len=0.55, radius=0.000070, curl=0.0016, clump=0.55)
@@ -125,7 +126,8 @@ def skin_shading():
     gate = nt.nodes.new("ShaderNodeAttribute"); gate.attribute_name = "lipgate"
     lip = _math(nt, "MULTIPLY", mr.outputs[0], gate.outputs["Fac"], clamp=True)
     fg = nt.nodes.new("ShaderNodeAttribute"); fg.attribute_name = "facegate"       # even out the baked shading of the face texture
-    even = _math(nt, "MULTIPLY", _math(nt, "MULTIPLY", fg.outputs["Fac"], _math(nt, "SUBTRACT", 1.0, lip)), SKIN_EVEN)
+    even = _math(nt, "MULTIPLY", _math(nt, "SUBTRACT", 1.0, lip),                # the face fully, the body partly: the body texture
+                 _math(nt, "ADD", BODY_EVEN, _math(nt, "MULTIPLY", fg.outputs["Fac"], SKIN_EVEN - BODY_EVEN)))    # is a shade more tanned than the face
     flat = tuple(a * b for a, b in zip(SKIN_FLAT, SKIN_TINT)) if nt.nodes.get("FaceMix") is None else SKIN_FLAT
     col = _mix(nt, even, col, flat)
     col = _mix(nt, _math(nt, "MULTIPLY", lip, LIP_STRENGTH), col, LIP_COLOR)
@@ -316,8 +318,8 @@ def mouth_inner(body, rig):
 
 
 # ------------------------------------------------------------------ brows
-BROW = dict(count=1050, x_in=-0.0150, x_out=0.0188, z=0.0172, rise=0.0020, drop=0.0012, half=0.0034, head_low=0.0018,
-            melanin=0.80, redness=0.30, radius=0.000021)
+BROW = dict(count=1050, x_in=-0.0150, x_out=0.0188, z=0.0160, rise=0.0020, drop=0.0012, half=0.0038, head_low=0.0018,
+            melanin=0.68, redness=0.45, radius=0.000021)
 
 def _brow_centre(ez, s):
     """Height of the brow's centre line: nearly straight, a slight rise to 65 %, then a gentle fall to the tail."""

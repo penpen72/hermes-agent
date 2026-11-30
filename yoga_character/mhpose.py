@@ -23,7 +23,7 @@ SMILE = {  # closed-mouth smile at full strength. bone: (dx outward, dy back, dz
 }
 EYES = {    # soft, friendly eyes (always on): orbicularis03 = upper lid, orbicularis04 = lower lid
     "orbicularis03": (0.0, 0.0, -0.0002),       # upper lid just touches the top of the iris (no staring, not sleepy)
-    "orbicularis04": (0.0, 0.0, 0.0008),        # lower lid lifts a touch (smiling eyes)
+    "orbicularis04": (0.0, 0.0, 0.0004),        # lower lid lifts a touch (smiling eyes)
 }
 SMILE_AMOUNT = 0.55                             # a slight, closed-mouth smile
 
@@ -245,6 +245,8 @@ def ground():
     for o in bpy.data.objects:
         if o.name.startswith("IKT_"): o.location.z -= mz
     bpy.context.view_layer.update()
+    import mhlib
+    mhlib.style_ponytail()                 # every pose ends here: let the ponytail hang for this pose
     return mz
 
 def lowest(names=("Body",)):
@@ -369,6 +371,8 @@ def frame_and_render(path, ang, elev=4, pad=1.12, res=(900, 900), samples=96):
     for n in ("Body", "Hair", "Bun"):
         ob = bpy.data.objects[n].evaluated_get(dg); me = ob.to_mesh()
         pts += [ob.matrix_world @ v.co for v in list(me.vertices)[::5]]; ob.to_mesh_clear()
+    tail = bpy.data.objects.get("Ponytail")
+    if tail is not None: pts += [tail.matrix_world @ Vector(c) for c in tail.bound_box]
     lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
     hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
     c = (lo + hi) / 2

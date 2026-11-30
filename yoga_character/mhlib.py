@@ -47,6 +47,11 @@ def morph(targets):
             P[i][0] += dx * w; P[i][1] += dy * w; P[i][2] += dz * w
     return P
 
+MOUTH_WIDE = 0.35          # the second reference smiles with a wider mouth (measured: ours was 17 % narrower)
+HEAD_SMALL = 0.25          # slightly smaller head: nearer the 7.5-8 heads tall of the reference
+BUST = 0.28                # cup size (0.22 before the second reference, which is curvier)
+WAIST_SLIM = 0.5
+HIPS_FULL = 0.15
 EYE_SCALE = 0.8
 EYE_APART = 0.35           # eyes further apart (MakeHuman's default pupil distance is ~53 mm; this adds ~3 mm). The face then
                            # reads narrower: face width / pupil distance drops from +6 % to +2 % of the reference
@@ -54,15 +59,15 @@ EYE_TILT = 0.5             # outer corners a little higher
 EYE_LONG = 0.3             # outer corners further out: almond rather than round
 EYE_AEGYO = 0.25           # slight fullness of the lower lid
 NOSE_REFINE = 1.0          # narrower bridge, tip and wings, slightly higher bridge between the eyes (scales the whole set)
-EYE_ROUND = 0.0            # taller eye opening (above 0 the eyes start to stare)
+EYE_ROUND = 0.5            # taller eye opening: the second reference has open, round eyes (measured 15 % more open)
 EYE_FOLD = 0.35            # above ~0.6 the crease cuts into the lid
 BROW_ANGLE = 0.2
-MOUTH_SMALL = 0.22         # narrower mouth (user request: a smaller mouth); 0.35 already reads as pouting
+MOUTH_SMALL = 0.0          # narrower mouth (user request: a smaller mouth); 0.35 already reads as pouting
 CHEEK_SLIM = 0.0           # the reference has full cheeks; slimming them made the face gaunt
-NECK_SLIM = 0.0            # slimming the neck made it look long and thin under a full face
+NECK_SLIM = 0.1            # slimming the neck made it look long and thin under a full face
 MIDFACE_SHORT = 0.4        # shorter nose and a higher mouth: a compact, youthful mid-face
-FACE_SLIM = 0.55           # less facial fat: defined jawline
-V_LINE = 0.2               # forehead-to-chin taper. Keep it small: at 0.7 (with slim cheeks and a narrowed jaw) the face
+FACE_SLIM = 0.45           # less facial fat: defined jawline
+V_LINE = 0.15              # forehead-to-chin taper. Keep it small: at 0.7 (with slim cheeks and a narrowed jaw) the face
                            # became a triangle that no longer looked human; the reference is a full oval
 CHEEKBONE_NARROW = 0.7     # narrower cheekbones and temples
 FACE_OVAL = 0.5
@@ -73,18 +78,23 @@ DEFAULT_TARGETS = [
     ("macrodetails/universal-female-young-averagemuscle-averageweight.target.gz", 0.85),
     ("macrodetails/universal-female-young-averagemuscle-minweight.target.gz", 0.15),
     ("macrodetails/asian-female-young.target.gz", 1.0),
-    ("macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target.gz", 0.8),
-    ("breast/female-young-averagemuscle-averageweight-maxcup-averagefirmness.target.gz", 0.22),
-    ("breast/breast-point-decr.target.gz", 0.8),
+    ("macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target.gz", 1.0),
+    ("breast/female-young-averagemuscle-averageweight-maxcup-averagefirmness.target.gz", BUST * 0.5),
+    ("breast/female-young-averagemuscle-averageweight-maxcup-maxfirmness.target.gz", BUST * 0.5),          # rounder, held by the bra
+    ("torso/measure-waist-circ-decr.target.gz", WAIST_SLIM), ("torso/measure-hips-circ-incr.target.gz", HIPS_FULL),
+    ("buttocks/buttocks-volume-incr.target.gz", 0.2),
+    ("breast/breast-point-decr.target.gz", 1.0),
     ("breast/nipple-point-decr.target.gz", 1.0),
     # neck: shorter and a little fuller, like the reference
     # eyes a little larger (the face fit leaves the eye area untouched)
     ("eyes/l-eye-scale-incr.target.gz", EYE_SCALE), ("eyes/r-eye-scale-incr.target.gz", EYE_SCALE),
-    ("eyebrows/eyebrows-trans-up.target.gz", 0.8),                       # brows sat 15 % too close to the eyes
+    ("eyebrows/eyebrows-trans-up.target.gz", 0.6),
     ("eyebrows/eyebrows-angle-up.target.gz", BROW_ANGLE),
     # the reference smiles broadly; with a neutral mouth its full cheeks read as jowls, so take some volume back
     ("cheek/l-cheek-volume-decr.target.gz", CHEEK_SLIM), ("cheek/r-cheek-volume-decr.target.gz", CHEEK_SLIM),
     ("mouth/mouth-scale-horiz-decr.target.gz", MOUTH_SMALL), ("mouth/mouth-scale-vert-decr.target.gz", 0.15),
+    ("mouth/mouth-scale-horiz-incr.target.gz", MOUTH_WIDE), ("mouth/mouth-lowerlip-height-decr.target.gz", 0.3),
+    ("head/head-scale-horiz-decr.target.gz", HEAD_SMALL), ("head/head-scale-vert-decr.target.gz", HEAD_SMALL), ("head/head-scale-depth-decr.target.gz", HEAD_SMALL),
     ("head/head-fat-decr.target.gz", FACE_SLIM), ("head/head-invertedtriangular.target.gz", V_LINE),
     ("head/head-age-decr.target.gz", FACE_YOUNG), ("mouth/mouth-angles-up.target.gz", MOUTH_CORNERS_UP),
     ("cheek/l-cheek-bones-decr.target.gz", CHEEKBONE_NARROW), ("cheek/r-cheek-bones-decr.target.gz", CHEEKBONE_NARROW),
@@ -106,10 +116,10 @@ DEFAULT_TARGETS = [
     # a cleaner jaw and chin: less fullness under the chin, chin slightly forward, cheek volume a little higher
     ("chin/chin-jaw-drop-decr.target.gz", 0.6), ("chin/chin-prominent-incr.target.gz", 0.2),
     ("cheek/l-cheek-trans-up.target.gz", 0.3), ("cheek/r-cheek-trans-up.target.gz", 0.3),
-    ("mouth/mouth-cupidsbow-incr.target.gz", 0.5), ("mouth/mouth-upperlip-height-decr.target.gz", 0.3),
+    ("mouth/mouth-cupidsbow-incr.target.gz", 0.5), ("mouth/mouth-upperlip-height-decr.target.gz", 0.5),
     ("eyes/l-eye-eyefold-concave.target.gz", EYE_FOLD), ("eyes/r-eye-eyefold-concave.target.gz", EYE_FOLD),   # double-eyelid crease
-    ("neck/measure-neck-height-decr.target.gz", 0.45),
-    ("nose/nose-scale-vert-decr.target.gz", MIDFACE_SHORT), ("mouth/mouth-trans-up.target.gz", MIDFACE_SHORT),
+    ("neck/measure-neck-height-decr.target.gz", 0.15),
+    ("nose/nose-scale-vert-decr.target.gz", MIDFACE_SHORT * 0.6), ("mouth/mouth-trans-up.target.gz", MIDFACE_SHORT),
     ("neck/measure-neck-circ-decr.target.gz", NECK_SLIM),
     # legs: continuous thigh-knee-calf line (no "extra joint" at the knee), less knock-kneed
     ("legs/measure-knee-circ-incr.target.gz", 0.7),
@@ -501,9 +511,11 @@ def make_outfit(body, rig):
     def bra_top(c):
         ax = abs(c.x); front = c.y < (yc if c.z < bt + 0.06 else neck_y)
         if front:
-            if ax < SX: return (bt + 0.028) + ((nb - 0.075) - (bt + 0.028)) * (ax / SX) ** 1.8   # U scoop up to the strap
-            return max(nb - 0.075 - (ax - SX) * 2.0, ua - 0.080)                                # armhole
-        stem = bt + 0.075 + max(0.0, 0.05 - ax) * 1.5                                           # racerback stem rises at the centre
+            xin, xout = SX - 0.020, SX + 0.020                                                    # the strap's two edges
+            if ax < xin: return (bt + 0.014) + ((nb - 0.075) - (bt + 0.014)) * (ax / xin) ** 2.6     # round scoop up to the strap
+            if ax < xout: return nb - 0.075
+            return max(nb - 0.075 - (ax - xout) * 2.4, ua - 0.080)                              # armhole
+        t_ = max(0.0, min(1.0, (0.066 - ax) / 0.040)); stem = bt + 0.075 + 0.090 * t_ * t_ * (3 - 2 * t_)   # racerback: a centre column with hollowed sides
         if ax < SX: return stem
         return max(bt + 0.075 - (ax - SX) * 1.0, ua - 0.080)
     # smooth the nipples out of the body surface (always under the bra)
@@ -518,9 +530,9 @@ def make_outfit(body, rig):
                 v.co = v.co * (1 - w) + c * w
     bmn.to_mesh(body.data); bmn.free()
     tips = [(rig.data.bones["breast." + k].tail_local.copy(), 0.075) for k in "LR"]
-    shell(body, "Bra", bra_m, bt - 0.105, nb - 0.05, bra_top, xmax=0.19, push=0.004, exclude=ARM, smooth=90, free_spots=tips)
+    shell(body, "Bra", bra_m, bt - 0.090, nb - 0.05, bra_top, xmax=0.19, push=0.004, exclude=ARM, smooth=90, free_spots=tips)
     for sgn in (1, -1): strap(body, rig, bra_m, sgn, SX, bt, nb, yc, neck_y)
-    shell(body, "BraBand", bra_m, bt - 0.108, bt - 0.078, None, xmax=0.19, push=0.0085, thick=0.003, exclude=ARM, smooth=3)
+    shell(body, "BraBand", bra_m, bt - 0.093, bt - 0.060, None, xmax=0.19, push=0.0085, thick=0.003, exclude=ARM, smooth=3)
     crotch = (rig.data.bones["upperleg01.L"].head_local + rig.data.bones["upperleg01.R"].head_local) / 2 + Vector((0, 0, -0.07))
     shell(body, "Leggings", leg_m, ft + 0.033, nv + 0.03, None, xmax=0.26, push=0.003,
           free_spots=[(crotch, 0.085)], smooth=25)
@@ -612,6 +624,100 @@ def scalp_cap(body, rig, cap):
     return cap
 
 
+HAIR_STYLE = "ponytail"    # "ponytail" (high, wavy, as in the second reference sheet) or "bun"
+PONYTAIL = dict(elev_deg=30.0, length=0.42, locks=48, strands=20000, spread=0.38, stiff=0.045, margin=0.030, girth=0.030,
+                wave=0.010, wavelength=0.11, radius=0.000042, lift=-0.30, flick=0.05)
+# spread / lift / stiff decide the silhouette: with spread 0.48, lift 0.45 and stiff 0.10 the tail stood up like a fountain
+
+def make_ponytail(rig, tie, direction):
+    """Hair tie plus the tail. The tail is laid out by style_ponytail() for the pose the character is in."""
+    rig["pony_tie"] = tuple(tie); rig["pony_dir"] = tuple(direction)             # rest (armature) space
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.0165, minor_radius=0.0042, major_segments=32, minor_segments=10)
+    t = bpy.context.object; t.name = "HairTie"
+    R = direction.to_track_quat("Z", "Y").to_matrix().to_4x4(); R.translation = tie + direction * 0.016
+    for v in t.data.vertices: v.co = R @ v.co
+    for poly in t.data.polygons: poly.use_smooth = True
+    m = bpy.data.materials.new("HairTie"); m.use_nodes = True; b = principled(m)
+    b.inputs["Base Color"].default_value = (0.035, 0.016, 0.012, 1); b.inputs["Roughness"].default_value = 0.85
+    t.data.materials.append(m)
+    g = t.vertex_groups.new(name="head"); g.add(list(range(len(t.data.vertices))), 1.0, "REPLACE")
+    t.parent = rig; md = t.modifiers.new("Armature", "ARMATURE"); md.object = rig
+    return style_ponytail()
+
+
+def style_ponytail(seed=17):
+    """(Re)lay the ponytail for the pose the character is in. Locks leave the tie along its direction, stay stiff
+    for a few centimetres, then bend under gravity and rest on the head, neck and back; strands fill each lock and
+    fall in loose waves. Parented to the head, so it must be laid again after every pose change: mhpose.ground()
+    does that. A tail laid for one pose and merely carried by the head would stick out stiffly in an inverted pose."""
+    import random
+    from mathutils.bvhtree import BVHTree
+    rig = bpy.data.objects["Rig"]; body = bpy.data.objects["Body"]; P = PONYTAIL; rnd = random.Random(seed)
+    if "pony_tie" not in rig.keys(): return None
+    off = [(m, m.show_viewport) for m in body.modifiers if m.type in ("MASK", "SUBSURF")]
+    for m, _ in off: m.show_viewport = False                    # collide with the whole body, also where clothes hide it
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get(); be = body.evaluated_get(dg); me = be.to_mesh()
+    bm = bmesh.new(); bm.from_mesh(me); bm.transform(be.matrix_world); bvh = BVHTree.FromBMesh(bm); bm.free(); be.to_mesh_clear()
+    for m, v in off: m.show_viewport = v
+    pb = rig.pose.bones["head"]; rest = rig.data.bones["head"]
+    M = rig.matrix_world @ pb.matrix @ rest.matrix_local.inverted()             # rest space -> world, for things on the head
+    tie = M @ Vector(rig["pony_tie"]); d0 = (M.to_3x3() @ Vector(rig["pony_dir"])).normalized(); tie = tie + d0 * 0.016
+    up_h = (M.to_3x3() @ Vector((0, 0, 1))).normalized(); d0 = (d0 + up_h * P["lift"]).normalized()      # leaves the tie rising a little
+    g = Vector((0, 0, -1)); steps = 32
+    def side_of(d):                                              # two unit vectors across the direction d
+        u = d.cross(Vector((1, 0, 0)))
+        if u.length < 0.2: u = d.cross(Vector((0, 1, 0)))
+        u.normalize(); return u, d.cross(u).normalized()
+    import numpy as np
+    back = Vector((d0.x, d0.y, 0.0)); back = back.normalized() if back.length > 1e-4 else Vector((0, 1, 0))     # away from the head, level
+    K = P["locks"]; LP = np.zeros((K, steps + 1, 3)); LD = np.zeros((K, steps + 1, 3)); LU = np.zeros((K, steps + 1, 3)); LV = np.zeros((K, steps + 1, 3))
+    meta = np.zeros((K, 4))                                      # length, wave phase, wave amplitude, wavelength
+    phase0 = rnd.uniform(0, 6.28); place = np.zeros((K, 2))
+    for j in range(K):
+        u0, v0 = side_of(d0); a = rnd.uniform(0, 2 * math.pi); r = math.sqrt(rnd.random())
+        d = (d0 + (u0 * math.cos(a) + v0 * math.sin(a)) * r * P["spread"]).normalized()
+        p = tie + (u0 * math.cos(a) + v0 * math.sin(a)) * r * 0.009
+        L = P["length"] * rnd.uniform(0.78, 1.0); ds = L / steps; pts = [p.copy()]; dirs = [d.copy()]
+        for k in range(steps):
+            run = (k + 1) * ds
+            bend = 0.05 + 0.30 * min(1.0, run / P["stiff"]) ** 2                # stiff near the tie, then gravity takes over
+            d = (d + g * bend).normalized()
+            if run > 0.75 * L: d = (d + back * P["flick"] * ((run / L - 0.75) / 0.25)).normalized()   # the ends turn out a little
+            p = p + d * ds
+            hit = bvh.find_nearest(p)
+            if hit[0] is not None:
+                away = p - hit[0]
+                if away.dot(hit[1]) < 0 or away.length < P["margin"]:           # inside the body or too close: slide along it
+                    p = hit[0] + hit[1] * P["margin"]; d = (d - hit[1] * min(0.0, d.dot(hit[1]))).normalized()
+            pts.append(p.copy()); dirs.append(d.copy())
+        for k in range(steps + 1):
+            u, v = side_of(dirs[k]); LP[j, k] = pts[k]; LD[j, k] = dirs[k]; LV[j, k] = v
+            wd = back - dirs[k] * back.dot(dirs[k])                              # the whole tail waves front to back together,
+            LU[j, k] = (wd.normalized() * 0.85 + u * rnd.uniform(-0.5, 0.5)).normalized() if wd.length > 0.2 else u   # each lock a little off
+        meta[j] = (L, phase0 + rnd.gauss(0, 0.6), rnd.uniform(0.6, 1.0) * P["wave"], P["wavelength"] * rnd.uniform(0.9, 1.1))
+        place[j] = (math.cos(a) * r, math.sin(a) * r)             # where this lock sits in the tail (unit disc)
+    # strands: each belongs to a lock, sits somewhere in its cross-section and shares its wave (vectorised)
+    rs = np.random.default_rng(seed); N = P["strands"]; n_pts = 22
+    lk = rs.integers(0, K, N); ang = rs.uniform(0, 2 * np.pi, N); rr = np.sqrt(rs.uniform(0, 1, N)); keep = rs.uniform(0.55, 1.0, N)
+    Ls, ph, amp, wl = (meta[lk, c] for c in range(4)); ph2 = ph + rs.normal(0, 0.2, N)
+    R3 = np.array(rig.matrix_world.inverted())[:3]; out = np.zeros((N, n_pts, 3)); radii = np.zeros((N, n_pts))
+    for k in range(n_pts):
+        s_ = keep * k / (n_pts - 1); f = s_ * steps; i = np.minimum(f.astype(int), steps - 1); fr = (f - i)[:, None]
+        c = LP[lk, i] * (1 - fr) + LP[lk, i + 1] * fr; wdir = LU[lk, i]; v = LV[lk, i]; u = np.cross(v, LD[lk, i])
+        width = 0.004 + 0.014 * np.sin(np.pi * np.minimum(1.0, s_ * 1.6) ** 0.7) * (1 - 0.5 * s_)     # lock: thin at the tie, full, thin tip
+        w = amp * np.minimum(1.0, s_ * 3.0) * np.sin(2 * np.pi * s_ * Ls / wl + ph2)
+        gs = np.minimum(1.0, s_ / 0.38); girth = P["girth"] * gs * gs * (3 - 2 * gs) * (1 - 0.55 * np.maximum(0.0, s_ - 0.45) / 0.55)   # gathered at the tie, full, tapering
+        q = (c + (u * place[lk, 0][:, None] + v * place[lk, 1][:, None]) * girth[:, None]
+             + (u * np.cos(ang)[:, None] + v * np.sin(ang)[:, None]) * (rr * width)[:, None] + wdir * w[:, None])
+        out[:, k] = q @ R3[:, :3].T + R3[:, 3]; radii[:, k] = P["radius"] * (1 - 0.6 * k / (n_pts - 1))
+    pos = out.reshape(-1).tolist(); rad = radii.reshape(-1).tolist(); sizes = [n_pts] * N
+    old = bpy.data.objects.get("Ponytail")
+    if old is not None:
+        od = old.data; bpy.data.objects.remove(old); bpy.data.hair_curves.remove(od)
+    return _curves("Ponytail", sizes, pos, rad, bpy.data.materials.get("PonyHair") or hair_bsdf_material("PonyHair"), rig)
+
+
 def make_bun_and_bangs(body, rig, hair, hmat):
     hb = rig.data.bones["head"]; hz0, hz1 = hb.head_local.z, hb.tail_local.z; hy = hb.head_local.y
     # 1) cut the ponytail tail: hair far from the scalp, behind and below the crown
@@ -631,13 +737,18 @@ def make_bun_and_bangs(body, rig, hair, hmat):
         hit, nrm, _i, _d = scalp.find_nearest(v.co)
         if hit is not None: v.co = hit + nrm * 0.0015
     scalp_cap(body, rig, hair)
-    # 2) bun: a slightly squashed sphere at the back-top, strands from the texture's radial patch
+    # 2) where the combed-back hair gathers: the bun, or the small knot under the ponytail's tie (object "Bun" either way)
     bpy.ops.mesh.primitive_uv_sphere_add(segments=40, ring_count=24, radius=1, location=(0, 0, 0))
     bun = bpy.context.object; bun.name = "Bun"
-    top = max((v.co for v in hair.data.vertices), key=lambda c: c.z)
-    centre = Vector((0, hy + 0.085, hz0 + 0.105))
+    if HAIR_STYLE == "ponytail":
+        ez_, ey_ = eye_level(body); a_ = math.radians(PONYTAIL["elev_deg"])
+        tie_dir = Vector((0, math.cos(a_), math.sin(a_)))                       # from the middle of the head, up and back
+        centre = scalp.ray_cast(Vector((0, ey_ + 0.090, ez_ + 0.03)), tie_dir)[0] + tie_dir * 0.010
+        radii = (0.019, 0.017, 0.019)
+    else:
+        centre = Vector((0, hy + 0.085, hz0 + 0.105)); radii = (0.042, 0.036, 0.038)
     for v in bun.data.vertices:
-        v.co = centre + Vector((v.co.x * 0.042, v.co.y * 0.036, v.co.z * 0.038))
+        v.co = centre + Vector((v.co.x * radii[0], v.co.y * radii[1], v.co.z * radii[2]))
     uvl = bun.data.uv_layers.active.data
     for poly in bun.data.polygons:
         for li in poly.loop_indices:
@@ -649,7 +760,8 @@ def make_bun_and_bangs(body, rig, hair, hmat):
     bun.parent = rig; md = bun.modifiers.new("Armature", "ARMATURE"); md.object = rig
     # 3) bangs: real strand hair grown from the front hairline
     make_curve_bangs(body, rig)
-    make_bun_strands(rig, bpy.data.objects["Bun"])
+    if HAIR_STYLE == "ponytail": make_ponytail(rig, centre, tie_dir)
+    else: make_bun_strands(rig, bpy.data.objects["Bun"])
     make_side_wisps(body, rig)
     groom_scalp(body, rig, hair, bpy.data.objects["Bun"])
 
@@ -901,7 +1013,7 @@ def realism_materials():
 # ------------------------------------------------------------------ realism: groomed strand hair over the scalp
 
 
-def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.030, push=0.0045, samples=110):
+def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.040, push=0.0045, samples=110):
     """A clean racerback strap: a ribbon that follows the skin from the cup over the shoulder to the back centre."""
     from mathutils.bvhtree import BVHTree
     from mathutils import kdtree, geometry
@@ -912,7 +1024,7 @@ def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.030, push=0.0045,
     top_z = nb + 0.005
     guide = [onskin(sgn * (sx - 0.004), nb - 0.135, True), onskin(sgn * (sx + 0.002), nb - 0.06, True),
              None,
-             onskin(sgn * (sx - 0.010), nb - 0.025, False), onskin(sgn * 0.036, bt + 0.13, False), onskin(sgn * 0.012, bt + 0.10, False)]
+             onskin(sgn * (sx - 0.010), nb - 0.025, False), onskin(sgn * 0.034, bt + 0.155, False), onskin(sgn * 0.016, bt + 0.115, False)]
     # over the shoulder: drop a ray from above between front and back
     h = surf.ray_cast(Vector((sgn * (sx + 0.004), (guide[1].y + guide[3].y) / 2, nb + 0.4)), Vector((0, 0, -1)))
     guide[2] = h[0]
@@ -1122,8 +1234,8 @@ def add_corrective_smooth(names, iterations=8, factor=0.5):
 
 
 # ====================================================================== hairstyle v2 (soft, voluminous, like the reference)
-HAIR_MELANIN, HAIR_REDNESS = 0.64, 0.34
-THIN_HAIR = dict(melanin=0.75, redness=0.28)   # bangs and wisps: thin layers over skin transmit light and turn ginger otherwise
+HAIR_MELANIN, HAIR_REDNESS = 0.62, 0.88      # auburn, as in the second reference
+THIN_HAIR = dict(melanin=0.78, redness=0.78)   # bangs and wisps: thin layers over skin transmit light and turn ginger otherwise
 
 def hair_bsdf_material(name="HairStrands", melanin=None, redness=None):
     m = bpy.data.materials.new(name); m.use_nodes = True; nt = m.node_tree
@@ -1197,7 +1309,7 @@ def _sample(tris, cum, rnd):
     if u + v > 1: u, v = 1 - u, 1 - v
     return t[0] + (t[1] - t[0]) * u + (t[2] - t[0]) * v
 
-HAIR_VOLUME = 1.5          # how far the combed-back hair stands off the scalp (1 = close to the head)
+HAIR_VOLUME = 0.7          # how far the combed-back hair stands off the scalp (1 = close to the head)
 
 def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
     """Soft updo: strands combed from the hairline toward the bun, lifted off the scalp for volume,
@@ -1206,7 +1318,7 @@ def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
     rnd = random.Random(seed)
     hm = cap.data.materials[0]; hb_ = principled(hm)
     for l in list(hb_.inputs["Base Color"].links): hm.node_tree.links.remove(l)
-    hb_.inputs["Base Color"].default_value = (0.075, 0.040, 0.023, 1)   # the hair colour in shade: where the strands thin out it reads as hair, not as a dark band; hb_.inputs["Roughness"].default_value = 0.9
+    hb_.inputs["Base Color"].default_value = (0.080, 0.028, 0.015, 1)   # the hair colour in shade: where the strands thin out it reads as hair, not as a dark band; hb_.inputs["Roughness"].default_value = 0.9
     hb_.inputs["Specular IOR Level"].default_value = 0.1
     # opaque under-layer (the strand texture's alpha made it look like wires) that fades out toward the front hairline
     for l in list(hb_.inputs["Alpha"].links): hm.node_tree.links.remove(l)
@@ -1341,11 +1453,11 @@ def make_curve_bangs(body, rig, n=4200, seed=3):
     guides = []                                       # (root x, tip height, outward sweep in degrees, density, is_side)
     for side in (1, -1):
         for i in range(15):
-            gx = 0.006 + (half - 0.006) * (i + rnd.uniform(-0.35, 0.35)) / 14.5
+            gx = 0.004 + (half - 0.004) * (i + rnd.uniform(-0.35, 0.35)) / 14.5
             if gx < mid:
                 f = gx / mid
-                guides.append((side * gx, ez + 0.021 + rnd.uniform(-0.007, 0.006), side * (2.0 + 6.0 * f + rnd.uniform(-1.5, 1.5)),
-                               rnd.uniform(0.25, 0.85), False))
+                guides.append((side * gx, ez + 0.014 + rnd.uniform(-0.010, 0.008), side * (4.0 + 8.0 * f + rnd.uniform(-2.0, 2.0)),
+                               rnd.uniform(0.35, 0.90), False))
             else:
                 f = (gx - mid) / (half - mid)
                 guides.append((side * gx, ez + 0.012 - 0.058 * f ** 1.2 + rnd.uniform(-0.006, 0.006), side * (7.0 + 21.0 * f + rnd.uniform(-2, 2)),
