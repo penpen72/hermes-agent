@@ -42,3 +42,5 @@ crop_*.png
 /body_*.png
 /torso_cmp*.png
 /crop_*.png
+/hands_check.png
+/palm_check.png

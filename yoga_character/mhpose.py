@@ -198,6 +198,45 @@ def aim(bone, point, up_point=None, up_axis="TRACK_Z"):
         c2 = pb.constraints.new("LOCKED_TRACK"); c2.target = u; c2.lock_axis = "LOCK_Y"; c2.track_axis = up_axis
     bpy.context.view_layer.update()
 
+def palm_normal(side):
+    """Direction the palm faces (out of the palm), from the hand's own joints: across the knuckles crossed with along the
+    hand, signed so that it points the way the fingers curl."""
+    w = wpos("wrist." + side); m = wpos("finger3-1." + side); i = wpos("finger2-1." + side); p = wpos("finger5-1." + side)
+    tip = wpos("finger3-3." + side, "tail")
+    along = (m - w).normalized(); n = along.cross((i - p).normalized()).normalized()
+    curl = tip - (m + along * (tip - m).dot(along))
+    return -n if curl.length > 1e-5 and n.dot(curl) < 0 else n
+
+_PALM_AXIS = {}
+
+def _palm_axis(side):
+    """The wrist bone's local axis that points out of the palm. The left and right wrists are mirrored, so the same
+    axis faces the palm on one hand and the back of the hand on the other: it has to be found per side."""
+    if side not in _PALM_AXIS:                    # works in any pose: only the relation of palm and wrist axes matters
+        r = rig(); fingers = [pb for pb in r.pose.bones if pb.name.startswith("finger")]
+        saved = [(pb, pb.rotation_mode, tuple(pb.rotation_euler)) for pb in fingers]
+        relax_hands(1.0)                          # the fingers must curl for palm_normal to know which side is the palm
+        n = palm_normal(side); M = (r.matrix_world @ r.pose.bones["wrist." + side].matrix).to_3x3()
+        best = max(((ax, sg) for ax in (0, 2) for sg in (1, -1)), key=lambda a: a[1] * M.col[a[0]].normalized().dot(n))
+        _PALM_AXIS[side] = ("TRACK_" if best[1] > 0 else "TRACK_NEGATIVE_") + "XZ"[best[0] // 2]
+        for pb, mode, rot in saved: pb.rotation_mode = mode; pb.rotation_euler = rot
+        bpy.context.view_layer.update()
+    return _PALM_AXIS[side]
+
+FOREARM_TWIST_SHARE = 0.65   # share of the hand's turn taken by the forearm (pronation/supination happens along the forearm)
+
+def aim_hand(side, finger_point, palm_dir):
+    """Point the fingers toward finger_point and turn the palm to face palm_dir (a world direction).
+    Most of the turn about the hand's long axis is passed to the forearm's twist bone: at the wrist alone, a 90 degree
+    turn pinches the skin like a candy wrapper."""
+    w = wpos("wrist." + side)
+    aim("wrist." + side, finger_point, up_point=w + Vector(palm_dir).normalized(), up_axis=_palm_axis(side))
+    r = rig(); pw = r.pose.bones["wrist." + side]; pf = pw.parent
+    t = (pf.matrix.inverted() @ pw.matrix).to_quaternion().to_swing_twist("Y")[1]
+    if abs(t) > math.radians(10) and pf.name.startswith("lowerarm02"):
+        pf.matrix = pf.matrix @ Matrix.Rotation(t * FOREARM_TWIST_SHARE, 4, "Y")   # its tail (the wrist) stays put: IK unchanged
+        bpy.context.view_layer.update()
+
 def flat_foot(side, heading=None, toe_up_deg=0.0):
     """Plant a foot: keep the foot bone's rest pitch (sole flat on the floor), turn it to `heading` (x, y)."""
     r = rig(); b = r.data.bones["foot." + side]
@@ -297,8 +336,7 @@ def tree():
     top = max(shL.z, shR.z) + 0.43
     ik("arm.L", (0.022, -0.03, top), (0.55, 0.05, shL.z + 0.25))
     ik("arm.R", (-0.022, -0.03, top), (-0.55, 0.05, shR.z + 0.25))
-    aim("wrist.L", (0.012, -0.03, top + 0.2), up_point=(-1.0, -0.03, top), up_axis="TRACK_X")
-    aim("wrist.R", (-0.012, -0.03, top + 0.2), up_point=(1.0, -0.03, top), up_axis="TRACK_X")
+    aim_hand("L", (0.012, -0.03, top + 0.2), (-1, 0, 0)); aim_hand("R", (-0.012, -0.03, top + 0.2), (1, 0, 0))   # palms together
     ground()
 
 def warrior2():
@@ -313,8 +351,7 @@ def warrior2():
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
     ik("arm.L", (shL.x + 0.62, shL.y, shL.z + 0.01), (shL.x + 0.25, shL.y + 0.3, shL.z - 0.1))
     ik("arm.R", (shR.x - 0.62, shR.y, shR.z + 0.01), (shR.x - 0.25, shR.y + 0.3, shR.z - 0.1))
-    aim("wrist.L", (shL.x + 0.62, shL.y, shL.z + 0.0), up_point=(shL.x + 0.5, shL.y, shL.z - 1), up_axis="TRACK_Z")
-    aim("wrist.R", (shR.x - 0.62, shR.y, shR.z + 0.0), up_point=(shR.x - 0.5, shR.y, shR.z - 1), up_axis="TRACK_Z")
+    aim_hand("L", (shL.x + 0.9, shL.y, shL.z), (0, 0, -1)); aim_hand("R", (shR.x - 0.9, shR.y, shR.z), (0, 0, -1))   # palms down
     twist("neck01", (0, 0, 1), 35); twist("head", (0, 0, 1), 30)   # gaze over the front (left) hand
     ground()
 
@@ -340,8 +377,7 @@ def _downdog(tilt):
     reach = 0.56
     hL = shL + arm_dir * reach + Vector((0.03, 0, 0)); hR = shR + arm_dir * reach + Vector((-0.03, 0, 0))
     ik("arm.L", hL, (shL.x + 0.4, shL.y, shL.z + 0.3)); ik("arm.R", hR, (shR.x - 0.4, shR.y, shR.z + 0.3))
-    aim("wrist.L", hL + Vector((0.02, -0.15, -0.02)), up_point=hL + Vector((0, 0, 1)), up_axis="TRACK_Z")
-    aim("wrist.R", hR + Vector((-0.02, -0.15, -0.02)), up_point=hR + Vector((0, 0, 1)), up_axis="TRACK_Z")
+    aim_hand("L", hL + Vector((0.03, -0.15, -0.02)), (0, 0, -1)); aim_hand("R", hR + Vector((-0.03, -0.15, -0.02)), (0, 0, -1))   # palms on the floor
     leg_dir = Vector((0, 0.40, -0.92)).normalized()
     fL = hipL + leg_dir * 0.86; fR = hipR + leg_dir * 0.86
     ik("leg.L", fL, (hipL.x, hipL.y - 0.6, hipL.z - 0.3)); ik("leg.R", fR, (hipR.x, hipR.y - 0.6, hipR.z - 0.3))
@@ -360,7 +396,8 @@ def triangle():
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
     ik("arm.L", (aL.x - 0.03, -0.07, aL.z + 0.12), (shL.x, shL.y + 0.4, shL.z))
     ik("arm.R", (shR.x, shR.y - 0.02, shR.z + 0.50), (shR.x, shR.y + 0.4, shR.z + 0.2))
-    aim("wrist.R", (shR.x, shR.y - 0.02, shR.z + 0.8), up_point=(shR.x, shR.y - 1, shR.z + 0.5), up_axis="TRACK_Z")
+    aim_hand("R", (shR.x, shR.y - 0.02, shR.z + 0.8), (0, -1, 0))                # top hand: palm faces forward, like the chest
+    aim_hand("L", (aL.x - 0.03, -0.07, aL.z - 0.2), (0, 1, 0))                   # lower hand rests on the front of the shin
     twist("head", (0.95, 0, 0.3), -55)            # look up toward the raised hand
     ground()
 
@@ -376,7 +413,7 @@ def tadasana():
         sh = wpos("upperarm01." + s_); hp = wpos("upperleg01." + s_)
         wr = Vector((hp.x + sg * 0.075, sh.y + 0.005, hp.z - 0.07))
         ik("arm." + s_, wr, (sh.x + sg * 0.1, sh.y + 0.3, (sh.z + wr.z) / 2))
-        aim("wrist." + s_, wr + Vector((sg * 0.005, 0, -0.2)), up_point=wr + Vector((-sg, 0, 0)), up_axis="TRACK_X")
+        aim_hand(s_, wr + Vector((sg * 0.005, 0, -0.2)), (-sg, 0.15, 0))          # palms toward the thighs
     relax_hands(1.0)
     ground()
 
@@ -411,7 +448,7 @@ def stand():
         sh = wpos("upperarm01." + s_); hp = wpos("upperleg01." + s_)
         wr = Vector((sg * STAND["hand_x"], sh.y - 0.015, hp.z - STAND["hand_drop"]))
         ik("arm." + s_, wr, (sh.x + sg * 0.15, sh.y + 0.3, (sh.z + wr.z) / 2))
-        aim("wrist." + s_, wr + Vector((sg * 0.02, -0.03, -0.2)), up_point=wr + Vector((-sg, 0, 0)), up_axis="TRACK_X")
+        aim_hand(s_, wr + Vector((sg * 0.02, -0.03, -0.2)), (-sg, 0.3, 0))        # palms toward the thighs, a little back
     relax_hands(1.0)
     ground()
 
