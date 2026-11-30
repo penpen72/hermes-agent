@@ -20,10 +20,13 @@ SMILE = {  # closed-mouth smile at full strength. bone: (dx outward, dy back, dz
     "oris07": (0.0035, 0.0030, 0.0072),         # lower-lip corner moves with it: lips stay sealed
     "levator05": (0.0030, 0.0020, 0.0060),      # corner / nasolabial fold
     "risorius03": (0.0020, 0.0015, 0.0050),     # cheek lifts
+    "risorius02": (0.0010, -0.0012, 0.0045),    # the apple of the cheek rises and comes forward: without it the smile
+    "levator03": (0.0015, 0.0, 0.0040),         # stays in the lips and looks stuck on
+    "levator04": (0.0025, 0.0010, 0.0055),
 }
 EYES = {    # soft, friendly eyes (always on): orbicularis03 = upper lid, orbicularis04 = lower lid
-    "orbicularis03": (0.0, 0.0, -0.0002),       # upper lid just touches the top of the iris (no staring, not sleepy)
-    "orbicularis04": (0.0, 0.0, 0.0004),        # lower lid lifts a touch (smiling eyes)
+    "orbicularis03": (0.0, 0.0, -0.0003),       # upper lid just touches the top of the iris (no staring, not sleepy)
+    "orbicularis04": (0.0, 0.0, 0.0009),        # lower lid lifts a touch (smiling eyes)
 }
 SMILE_AMOUNT = 0.55                             # a slight, closed-mouth smile
 

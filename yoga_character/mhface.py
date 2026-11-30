@@ -13,20 +13,23 @@ import bpy, bmesh, math, os
 from mathutils import Vector
 
 SKIN_TINT = (1.02, 1.06, 1.21)            # linear multiplier on the MakeHuman skin texture (fair, warm like the reference)
-LIP_COLOR = (0.50, 0.13, 0.135)           # linear rose the lips are pulled toward
-LIP_STRENGTH = 0.72
+LIP_COLOR = (0.53, 0.14, 0.15)            # linear rose the lips are pulled toward
+LIP_STRENGTH = 0.80
 LIP_ROUGHNESS = 0.30
 SKIN_FLAT = (0.80, 0.48, 0.32)            # mean linear skin tone of the texture's cheeks
+SKIN_MOTTLE = 0.07                        # depth of the faint red mottling over the whole skin
+LIP_LINES = 0.5                           # strength of the fine vertical lip creases
 BODY_EVEN = 0.35                          # same evening-out for the body skin, so face and body have one tone
 SKIN_EVEN = 0.60                          # how far the face is evened out toward SKIN_FLAT (the texture has baked shading)
 BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.75
 EYE_SHADE_TINT, EYE_SHADE_STRENGTH = (0.92, 0.85, 0.83), 0.55
 LINER_COLOR, LINER_STRENGTH = (0.035, 0.020, 0.014), 1.0     # soft dark-brown line along the upper lashes
 BROW_POWDER_TINT, BROW_POWDER_STRENGTH = (0.62, 0.50, 0.44), 0.45
+BRIDGE_GLOSS = 0.35                       # share of the sheen on the bridge of the nose (1 gave a bright stripe down the nose)
 GLOSS_DROP = 0.16                         # roughness removed where the skin is naturally shinier
 SKIN_BASE_ROUGHNESS = None                # None keeps the noise-driven roughness from mhlib.realism_materials
 IRIS_HSV = (0.53, 0.95, 1.45)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
-SCLERA_GAIN = (1.32, 1.30, 1.28)
+SCLERA_GAIN = (1.12, 1.09, 1.04)          # off-white and slightly warm: a bright blue-white sclera makes the eyes stare
 LOWER_LASH_ALPHA, UPPER_LASH_ALPHA = 0.10, 0.45     # the textured lash cards stay only as a soft base under the strand lashes
 LASHES = dict(upper=130, lower=36, upper_len=0.92, lower_len=0.55, radius=0.000070, curl=0.0016, clump=0.55)
 
@@ -108,7 +111,31 @@ def skin_zones(body, rig):
             s = math.exp(-(((ax - ex) / 0.023) ** 2 + ((c.z - ez) / 0.014) ** 2)) * front
         f = (1 - _smooth(c.y, ey + 0.040, ey + 0.075)) * _smooth(c.z, chin_z - 0.035, chin_z - 0.005) * (1 - _smooth(c.z, ez + 0.075, ez + 0.10))
         gate.data[v.index].value = g; blush.data[v.index].value = b; shade.data[v.index].value = s; face.data[v.index].value = f
+    lip_mask(body)
     return F
+
+
+def lip_mask(body):
+    """Vertex mask "lipmask": how lip-coloured the skin texture is at each vertex near the mouth (5x5 pixel average).
+    Per-pixel, the same test gave the lips a blotchy, smudged outline; per vertex the edge follows the mesh's lip border."""
+    import numpy as np
+    me = body.data; _attr(me, "lipmask")
+    mat = bpy.data.materials.get("Skin")
+    tex = next((n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image and n.image.name.startswith("young_")), None) if mat else None
+    if tex is None: return 0
+    im = tex.image; W, H = im.size; px = np.empty(W * H * 4, np.float32); im.pixels.foreach_get(px); px = px.reshape(H, W, 4)
+    gate = me.attributes["lipgate"]; uvl = me.uv_layers.active.data
+    acc = {}
+    for loop in me.loops:
+        v = loop.vertex_index
+        if gate.data[v].value <= 0.0 or v in acc: continue
+        u, w = uvl[loop.index].uv; x = int(u * W) % W; y = int(w * H) % H
+        blk = (px[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3, :3].reshape(-1, 3) ** 2.2).mean(0)    # pixels are sRGB-encoded: linearise first
+        ratio = blk[1] / max(blk[0], 1e-4)                         # green / red (linear): low on the lips
+        acc[v] = _smooth(0.50 - ratio, 0.0, 0.14) * gate.data[v].value
+    lm = me.attributes["lipmask"]
+    for v, val in acc.items(): lm.data[v].value = val
+    return len(acc)
 
 def skin_shading():
     """Colour zones on the Skin material. Run after mhlib.realism_materials() (it sets up AO and roughness)."""
@@ -123,13 +150,21 @@ def skin_shading():
     mr = nt.nodes.new("ShaderNodeMapRange"); mr.clamp = True
     mr.inputs[1].default_value = 0.50; mr.inputs[2].default_value = 0.36; mr.inputs[3].default_value = 0.0; mr.inputs[4].default_value = 1.0
     nt.links.new(ratio, mr.inputs[0])
-    gate = nt.nodes.new("ShaderNodeAttribute"); gate.attribute_name = "lipgate"
-    lip = _math(nt, "MULTIPLY", mr.outputs[0], gate.outputs["Fac"], clamp=True)
+    gate = nt.nodes.new("ShaderNodeAttribute"); gate.attribute_name = "lipmask"      # per-vertex version of the same test (lip_mask)
+    lip = gate.outputs["Fac"]
     fg = nt.nodes.new("ShaderNodeAttribute"); fg.attribute_name = "facegate"       # even out the baked shading of the face texture
     even = _math(nt, "MULTIPLY", _math(nt, "SUBTRACT", 1.0, lip),                # the face fully, the body partly: the body texture
                  _math(nt, "ADD", BODY_EVEN, _math(nt, "MULTIPLY", fg.outputs["Fac"], SKIN_EVEN - BODY_EVEN)))    # is a shade more tanned than the face
     flat = tuple(a * b for a, b in zip(SKIN_FLAT, SKIN_TINT)) if nt.nodes.get("FaceMix") is None else SKIN_FLAT
     col = _mix(nt, even, col, flat)
+    if SKIN_MOTTLE:                                           # faint uneven redness, as real skin has: perfectly even skin reads as plastic
+        tcm = nt.nodes.new("ShaderNodeTexCoord"); nz = nt.nodes.new("ShaderNodeTexNoise")
+        nz.inputs["Scale"].default_value = 300.0; nz.inputs["Detail"].default_value = 4.0; nz.inputs["Roughness"].default_value = 0.65
+        nt.links.new(tcm.outputs["Generated"], nz.inputs["Vector"])      # rest coordinates: the pattern moves with the skin
+        mo = nt.nodes.new("ShaderNodeMapRange"); mo.clamp = True
+        mo.inputs[1].default_value = 0.38; mo.inputs[2].default_value = 0.66; mo.inputs[3].default_value = 0.0; mo.inputs[4].default_value = SKIN_MOTTLE
+        nt.links.new(nz.outputs["Fac"], mo.inputs[0])
+        col = _mix(nt, mo.outputs[0], col, (1.0, 0.80, 0.78), "MULTIPLY")
     col = _mix(nt, _math(nt, "MULTIPLY", lip, LIP_STRENGTH), col, LIP_COLOR)
     bl = nt.nodes.new("ShaderNodeAttribute"); bl.attribute_name = "blush"
     col = _mix(nt, _math(nt, "MULTIPLY", bl.outputs["Fac"], BLUSH_STRENGTH), col, BLUSH_TINT, "MULTIPLY")
@@ -148,6 +183,16 @@ def skin_shading():
     else: nt.links.new(rough, rm.inputs[2])
     gz = nt.nodes.new("ShaderNodeAttribute"); gz.attribute_name = "gloss"
     nt.links.new(_math(nt, "SUBTRACT", rm.outputs[0], _math(nt, "MULTIPLY", gz.outputs["Fac"], GLOSS_DROP)), b.inputs["Roughness"])
+    if LIP_LINES:                                             # fine vertical creases: smooth lips look painted on
+        tcl = nt.nodes.new("ShaderNodeTexCoord"); wv = nt.nodes.new("ShaderNodeTexWave"); wv.wave_type = "BANDS"; wv.bands_direction = "Y"
+        wv.inputs["Scale"].default_value = 420.0; wv.inputs["Distortion"].default_value = 3.0; wv.inputs["Detail"].default_value = 2.0
+        wv.inputs["Detail Scale"].default_value = 2.0
+        nt.links.new(tcl.outputs["UV"], wv.inputs["Vector"])
+        bp = nt.nodes.new("ShaderNodeBump"); bp.inputs["Distance"].default_value = 0.0004
+        nt.links.new(_math(nt, "MULTIPLY", lip, LIP_LINES), bp.inputs["Strength"]); nt.links.new(wv.outputs["Fac"], bp.inputs["Height"])
+        nl = b.inputs["Normal"].links
+        if nl: nt.links.new(nl[0].from_socket, bp.inputs["Normal"])
+        nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
 
 
 # ------------------------------------------------------------------ eyes
@@ -310,6 +355,7 @@ def mouth_inner(body, rig):
     for p in me.polygons: p.use_smooth = True
     m = bpy.data.materials.new("MouthInner"); m.use_nodes = True; b = _principled(m)
     b.inputs["Base Color"].default_value = (0.30, 0.08, 0.09, 1); b.inputs["Roughness"].default_value = 0.6
+    b.inputs["Emission Color"].default_value = (0.20, 0.045, 0.05, 1); b.inputs["Emission Strength"].default_value = 0.7   # it sits in shadow: unlit it rendered as a black line
     me.materials.append(m)
     ob = bpy.data.objects.new("MouthInner", me); bpy.context.scene.collection.objects.link(ob)
     g = ob.vertex_groups.new(name="head"); g.add(list(range(len(verts))), 1.0, "REPLACE")
@@ -318,7 +364,7 @@ def mouth_inner(body, rig):
 
 
 # ------------------------------------------------------------------ brows
-BROW = dict(count=1050, x_in=-0.0150, x_out=0.0188, z=0.0160, rise=0.0020, drop=0.0012, half=0.0038, head_low=0.0018,
+BROW = dict(count=1400, x_in=-0.0150, x_out=0.0188, z=0.0160, rise=0.0020, drop=0.0012, half=0.0044, head_low=0.0018,
             melanin=0.68, redness=0.45, radius=0.000021)
 
 def _brow_centre(ez, s):
@@ -415,5 +461,5 @@ def gloss_zone(body, rig):
             forehead = 0.6 * math.exp(-((ax / 0.030) ** 2 + ((c.z - (ez + 0.048)) / 0.020) ** 2))
             cheek = 0.7 * math.exp(-(((ax - ex - 0.012) / 0.014) ** 2 + ((c.z - (ez - 0.024)) / 0.010) ** 2))
             chin = 0.4 * math.exp(-((ax / 0.012) ** 2 + ((c.z - (mc.z - 0.026)) / 0.010) ** 2))
-            g = max(bridge, tip, forehead, cheek, chin) * _smooth(-v.normal.y, 0.1, 0.5)
+            g = max(bridge * BRIDGE_GLOSS, tip, forehead, cheek, chin) * _smooth(-v.normal.y, 0.1, 0.5)
         gl.data[v.index].value = g

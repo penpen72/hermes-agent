@@ -59,12 +59,12 @@ EYE_TILT = 0.5             # outer corners a little higher
 EYE_LONG = 0.3             # outer corners further out: almond rather than round
 EYE_AEGYO = 0.25           # slight fullness of the lower lid
 NOSE_REFINE = 1.0          # narrower bridge, tip and wings, slightly higher bridge between the eyes (scales the whole set)
-EYE_ROUND = 0.5            # taller eye opening: the second reference has open, round eyes (measured 15 % more open)
+EYE_ROUND = 0.45           # taller eye opening: the second reference has open, round eyes (measured 15 % more open)
 EYE_FOLD = 0.35            # above ~0.6 the crease cuts into the lid
 BROW_ANGLE = 0.2
 MOUTH_SMALL = 0.0          # narrower mouth (user request: a smaller mouth); 0.35 already reads as pouting
 CHEEK_SLIM = 0.0           # the reference has full cheeks; slimming them made the face gaunt
-NECK_SLIM = 0.1            # slimming the neck made it look long and thin under a full face
+NECK_SLIM = 0.0            # slimming the neck made it look long and thin under a full face
 MIDFACE_SHORT = 0.4        # shorter nose and a higher mouth: a compact, youthful mid-face
 FACE_SLIM = 0.45           # less facial fat: defined jawline
 V_LINE = 0.15              # forehead-to-chin taper. Keep it small: at 0.7 (with slim cheeks and a narrowed jaw) the face
@@ -73,7 +73,7 @@ CHEEKBONE_NARROW = 0.7     # narrower cheekbones and temples
 FACE_OVAL = 0.5
 FACE_ROUND = 0.2
 FACE_YOUNG = 0.2           # softer, more youthful head shape
-MOUTH_CORNERS_UP = 0.4     # corners of the mouth turn up at rest: a friendly face even without a smile
+MOUTH_CORNERS_UP = 0.2     # corners of the mouth turn up at rest: a friendly face even without a smile
 DEFAULT_TARGETS = [
     ("macrodetails/universal-female-young-averagemuscle-averageweight.target.gz", 0.85),
     ("macrodetails/universal-female-young-averagemuscle-minweight.target.gz", 0.15),
@@ -92,8 +92,8 @@ DEFAULT_TARGETS = [
     ("eyebrows/eyebrows-angle-up.target.gz", BROW_ANGLE),
     # the reference smiles broadly; with a neutral mouth its full cheeks read as jowls, so take some volume back
     ("cheek/l-cheek-volume-decr.target.gz", CHEEK_SLIM), ("cheek/r-cheek-volume-decr.target.gz", CHEEK_SLIM),
-    ("mouth/mouth-scale-horiz-decr.target.gz", MOUTH_SMALL), ("mouth/mouth-scale-vert-decr.target.gz", 0.15),
-    ("mouth/mouth-scale-horiz-incr.target.gz", MOUTH_WIDE), ("mouth/mouth-lowerlip-height-decr.target.gz", 0.3),
+    ("mouth/mouth-scale-horiz-decr.target.gz", MOUTH_SMALL), ("mouth/mouth-scale-vert-decr.target.gz", 0.0),
+    ("mouth/mouth-scale-horiz-incr.target.gz", MOUTH_WIDE), ("mouth/mouth-lowerlip-height-decr.target.gz", 0.0),
     ("head/head-scale-horiz-decr.target.gz", HEAD_SMALL), ("head/head-scale-vert-decr.target.gz", HEAD_SMALL), ("head/head-scale-depth-decr.target.gz", HEAD_SMALL),
     ("head/head-fat-decr.target.gz", FACE_SLIM), ("head/head-invertedtriangular.target.gz", V_LINE),
     ("head/head-age-decr.target.gz", FACE_YOUNG), ("mouth/mouth-angles-up.target.gz", MOUTH_CORNERS_UP),
@@ -110,13 +110,14 @@ DEFAULT_TARGETS = [
     ("eyes/l-eye-push1-out.target.gz", EYE_LONG), ("eyes/r-eye-push1-out.target.gz", EYE_LONG),
     ("eyes/l-eye-bag-incr.target.gz", EYE_AEGYO), ("eyes/r-eye-bag-incr.target.gz", EYE_AEGYO),
     # nose: width1 = bridge between the eyes, width2 = mid bridge, width3 = wings
-    ("nose/nose-width1-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-width2-decr.target.gz", 0.5 * NOSE_REFINE),
-    ("nose/nose-width3-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-point-width-decr.target.gz", 0.5 * NOSE_REFINE),
-    ("nose/nose-nostrils-width-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-greek-incr.target.gz", 0.3 * NOSE_REFINE),
+    ("nose/nose-width1-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-width2-decr.target.gz", 0.8 * NOSE_REFINE),
+    ("nose/nose-width3-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-point-width-decr.target.gz", 0.7 * NOSE_REFINE),
+    ("nose/nose-nostrils-width-decr.target.gz", 0.3 * NOSE_REFINE), ("nose/nose-greek-incr.target.gz", 0.1 * NOSE_REFINE), ("nose/nose-flaring-decr.target.gz", 0.3 * NOSE_REFINE),
     # a cleaner jaw and chin: less fullness under the chin, chin slightly forward, cheek volume a little higher
     ("chin/chin-jaw-drop-decr.target.gz", 0.6), ("chin/chin-prominent-incr.target.gz", 0.2),
     ("cheek/l-cheek-trans-up.target.gz", 0.3), ("cheek/r-cheek-trans-up.target.gz", 0.3),
-    ("mouth/mouth-cupidsbow-incr.target.gz", 0.5), ("mouth/mouth-upperlip-height-decr.target.gz", 0.5),
+    ("mouth/mouth-cupidsbow-incr.target.gz", 0.15), ("mouth/mouth-upperlip-height-incr.target.gz", 0.35),
+    ("mouth/mouth-upperlip-volume-incr.target.gz", 0.3), ("mouth/mouth-lowerlip-volume-incr.target.gz", 0.3),
     ("eyes/l-eye-eyefold-concave.target.gz", EYE_FOLD), ("eyes/r-eye-eyefold-concave.target.gz", EYE_FOLD),   # double-eyelid crease
     ("neck/measure-neck-height-decr.target.gz", 0.15),
     ("nose/nose-scale-vert-decr.target.gz", MIDFACE_SHORT * 0.6), ("mouth/mouth-trans-up.target.gz", MIDFACE_SHORT),
@@ -837,7 +838,7 @@ def face_landmarks(P, groups):
     chin = min((v for v in mid if v.y < eyf + 0.01), key=lambda v: v.z).z
     return dict(ez=ez, E=E, nose=nose, mouth=mouth, chin=chin, eyf=eyf)
 
-JAW_NARROW = 0.03          # the lower face narrows by this fraction toward the chin; negative = fuller jaw and cheeks
+JAW_NARROW = 0.05          # the lower face narrows by this fraction toward the chin; negative = fuller jaw and cheeks
 
 def slim_jaw(P, groups):
     """Narrow (or, with a negative amount, fill out) the face smoothly from below the cheekbones to the chin;
@@ -1080,7 +1081,7 @@ KEY_WATTS = 62.0
 EYE_LIGHT_WATTS = 5.0
 PORTRAIT_LIGHTS = {   # name: (position, watts, size). Beauty ("butterfly") lighting: a soft key in front, well above the
     "Key": ((-0.35, -2.6, 3.2), KEY_WATTS, 1.8),     # face, shapes nose, cheekbones and jaw; a low fill in front lifts the
-    "Fill": ((0.9, -2.8, 1.0), 22.0, 2.5),           # shadows. Further to the side one cheek goes dark and the skin looks blotchy;
+    "Fill": ((0.9, -2.8, 1.0), 18.0, 2.5),           # shadows. Further to the side one cheek goes dark and the skin looks blotchy;
                                                      # much higher and the brows shade the eyes.
     "Rim": ((0.5, 2.5, 2.5), 60.0, 2.0),
     "Back": ((-1.5, 2.5, 1.8), 30.0, 2.5),
@@ -1262,7 +1263,7 @@ def _curves(name, sizes, pos, rad, mat, rig, bone="head"):
     ob.hide_viewport = True      # evaluated for rendering only: keeps Python-triggered scene updates fast
     return ob
 
-FRINGE = dict(half_width=0.064, depth_deg=7.0, clear_deg=3.0)      # depth: how far behind the hairline the bangs are rooted;
+FRINGE = dict(half_width=0.064, depth_deg=7.0, clear_deg=0.0)      # depth: how far behind the hairline the bangs are rooted;
                                                                      # clear: how much of that the combed-back hair leaves free      # the strip of scalp behind the front hairline that falls forward as bangs
 
 def _sagittal_deg(p, ey, ez):
@@ -1329,7 +1330,7 @@ def groom_scalp(body, rig, cap, bun, n=30000, seed=21):
     edge.balance()
     fade = cap.data.attributes.new("capfade", "FLOAT", "POINT")
     for v in cap.data.vertices:                                       # the under-layer fades out over the last 6 mm
-        t = max(0.0, min(1.0, (edge.find(v.co)[2] - 0.0005) / 0.006))
+        t = max(0.0, min(1.0, (edge.find(v.co)[2] - 0.0005) / 0.003))
         fade.data[v.index].value = t * t * (3 - 2 * t)
     fa = hm.node_tree.nodes.new("ShaderNodeAttribute"); fa.attribute_name = "capfade"
     hm.node_tree.links.new(fa.outputs["Fac"], hb_.inputs["Alpha"])
@@ -1414,7 +1415,7 @@ def _face_polar(bvh, ey):
     return at, phi_of, cy
 
 
-def make_curve_bangs(body, rig, n=4200, seed=3):
+def make_curve_bangs(body, rig, n=6000, seed=3):
     """Curtain "air" bangs. Thin see-through pieces in the middle end at the brows; toward the temples the pieces
     grow longer and sweep outward across the corners of the forehead, down to the cheekbones.
     Each strand is rooted in the strip of scalp just behind the hairline (the combed-back hair leaves that strip
@@ -1487,18 +1488,18 @@ def make_curve_bangs(body, rig, n=4200, seed=3):
         if not ok or join is None or join.z <= tip + 0.02: continue
         # 2) down the face in (azimuth, height): the strand joins its piece and the piece sweeps outward
         phi0 = phi_of(join.x, join.y); phig = phi_of(gx, join.y); L = join.z - tip + rnd.uniform(-0.004, 0.004)
-        fluff = rnd.gauss(0, 0.8); power = 1.0 if is_side else 1.4
+        fluff = rnd.gauss(0, 0.8); power = 1.0 if is_side else 1.4; layer = rnd.uniform(0.0, 0.0024)   # the piece has thickness: without it bangs are flat ribbons
         for k in range(1, steps):
             t = k / (steps - 1)
-            clump = 0.74 * t ** 1.2                              # strands gather into separate wispy pieces toward the tips
+            clump = 0.62 * t ** 1.2                              # strands gather into separate wispy pieces toward the tips
             phi = phi0 + (phig - phi0) * clump + sweep * t ** power + fluff * t
             hit, d = at(phi, join.z - L * t)
             if hit is None: break
             lift = 0.0015 + 0.0045 * math.sin(math.pi * t ** 0.85) * (1 - 0.25 * t) + join_lift * (1 - t) ** 2     # rounded: out at mid-length, tips curl back in
-            q = hit + d * lift; pts.append((q.x, q.y, q.z))
+            q = hit + d * (lift + layer * min(1.0, t * 3.0)); pts.append((q.x, q.y, q.z))
         if len(pts) < over + 4: continue
         sizes.append(len(pts)); m_ = len(pts) - 1
-        for k, q in enumerate(pts): pos.extend(q); rad.append(0.000030 * (1 - 0.7 * k / m_))
+        for k, q in enumerate(pts): pos.extend(q); rad.append(0.000026 * (1 - 0.7 * k / m_))
         made += 1
     return _curves("Bangs", sizes, pos, rad, hair_bsdf_material("BangsHair", **THIN_HAIR), rig)
 
