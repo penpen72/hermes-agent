@@ -116,8 +116,8 @@ DEFAULT_TARGETS = [
     # a cleaner jaw and chin: less fullness under the chin, chin slightly forward, cheek volume a little higher
     ("chin/chin-jaw-drop-decr.target.gz", 0.6), ("chin/chin-prominent-incr.target.gz", 0.2),
     ("cheek/l-cheek-trans-up.target.gz", 0.3), ("cheek/r-cheek-trans-up.target.gz", 0.3),
-    ("mouth/mouth-cupidsbow-incr.target.gz", 0.15), ("mouth/mouth-upperlip-height-incr.target.gz", 0.35),
-    ("mouth/mouth-upperlip-volume-incr.target.gz", 0.3), ("mouth/mouth-lowerlip-volume-incr.target.gz", 0.3),
+    ("mouth/mouth-cupidsbow-incr.target.gz", 0.15), ("mouth/mouth-upperlip-height-incr.target.gz", 0.15),
+    ("mouth/mouth-upperlip-volume-incr.target.gz", 0.1), ("mouth/mouth-lowerlip-volume-incr.target.gz", 0.15),   # more and the lips pout in profile
     ("eyes/l-eye-eyefold-concave.target.gz", EYE_FOLD), ("eyes/r-eye-eyefold-concave.target.gz", EYE_FOLD),   # double-eyelid crease
     ("neck/measure-neck-height-decr.target.gz", 0.15),
     ("nose/nose-scale-vert-decr.target.gz", MIDFACE_SHORT * 0.6), ("mouth/mouth-trans-up.target.gz", MIDFACE_SHORT),
