@@ -54,8 +54,8 @@ SHOULDER_WIDE = 0.4
 CALF_SHAPE = 0.3
 BUST = 0.44                # cup size (0.22 before the second reference, which is curvier)
 WAIST_SLIM = 0.8
-HIPS_FULL = 0.45
-THIGH_SLIM = 0.7           # slimmer thighs: with the feet hip-width apart the legs separate below the crotch, as on the reference
+HIPS_FULL = 0.48
+THIGH_SLIM = 1.0           # slimmer thighs: with the feet hip-width apart the legs separate below the crotch, as on the reference
 EYE_SCALE = 0.8
 EYE_APART = 0.35           # eyes further apart (MakeHuman's default pupil distance is ~53 mm; this adds ~3 mm). The face then
                            # reads narrower: face width / pupil distance drops from +6 % to +2 % of the reference
@@ -544,7 +544,7 @@ def make_outfit(body, rig):
     shell(body, "BraBand", bra_m, bt - 0.093, bt - 0.060, None, xmax=0.19, push=0.0085, thick=0.003, exclude=ARM, smooth=3)
     crotch = (rig.data.bones["upperleg01.L"].head_local + rig.data.bones["upperleg01.R"].head_local) / 2 + Vector((0, 0, -0.07))
     shell(body, "Leggings", leg_m, ft + 0.033, nv + 0.03, None, xmax=0.26, push=0.003,
-          free_spots=[(crotch, 0.085)], smooth=25)
+          free_spots=[(crotch, 0.055)], smooth=25)      # a wider free-smoothing zone bridged the gap between the upper thighs
     lg = bpy.data.objects["Leggings"]
     band = lg.data.attributes.new("waistband", "FLOAT", "POINT")
     for v in lg.data.vertices:                      # 1 above the waistband seam, 0 below (rest pose, follows deformation)
