@@ -949,14 +949,16 @@ def strap(body, rig, mat, sgn, sx, bt, nb, yc, neck_y, width=0.030, push=0.0045,
     ob.parent = rig; md = ob.modifiers.new("Armature", "ARMATURE"); md.object = rig
     md.use_deform_preserve_volume = True
     ob.modifiers.move(ob.modifiers.find("Armature"), 0)
-    # keep the strap on the skin in every pose: skinning alone let it lift off the top of the shoulder (the backdrop
-    # showed through the gap). The ends lie over the bra, where the body is masked, so they are left alone.
+    # keep the strap on the skin over the shoulder in every pose: skinning alone let it lift off the top of the shoulder
+    # (the backdrop showed through the gap). Only the stretch over the shoulder is wrapped: nearer the bra the body is
+    # masked, and snapping to the edge of that hole put steps into the strap's outline.
     wg = ob.vertex_groups.new(name="wrap")
     for i in range(samples):
-        t = i / (samples - 1); w = min(1.0, max(0.0, (t - 0.12) / 0.10)) * min(1.0, max(0.0, (0.92 - t) / 0.10))
-        wg.add([2 * i, 2 * i + 1], w, "REPLACE")
-    sw = ob.modifiers.new("OnSkin", "SHRINKWRAP"); sw.target = body; sw.wrap_method = "NEAREST_SURFACEPOINT"
-    sw.wrap_mode = "ABOVE_SURFACE"; sw.offset = push * 0.6; sw.vertex_group = "wrap"
+        t = i / (samples - 1); a = min(1.0, max(0.0, (t - 0.20) / 0.15)); b = min(1.0, max(0.0, (0.80 - t) / 0.15))
+        wg.add([2 * i, 2 * i + 1], a * a * (3 - 2 * a) * b * b * (3 - 2 * b), "REPLACE")
+    sw = ob.modifiers.new("OnSkin", "SHRINKWRAP"); sw.target = body; sw.vertex_group = "wrap"
+    sw.wrap_method = "PROJECT"; sw.use_negative_direction = True; sw.use_positive_direction = True      # along the strap's own
+    sw.project_limit = 0.02; sw.offset = 0.0020     # normals: the outline keeps its shape (nearest-point wrapping shifted it sideways)
     sol = ob.modifiers.new("Solid", "SOLIDIFY"); sol.thickness = 0.0025; sol.offset = 1
     sub = ob.modifiers.new("Sub", "SUBSURF"); sub.levels = 1; sub.render_levels = 2
     return ob

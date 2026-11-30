@@ -22,7 +22,7 @@ BLUSH_TINT, BLUSH_STRENGTH = (1.0, 0.84, 0.84), 0.75
 EYE_SHADE_TINT, EYE_SHADE_STRENGTH = (0.92, 0.85, 0.83), 0.55
 LINER_COLOR, LINER_STRENGTH = (0.035, 0.020, 0.014), 1.0     # soft dark-brown line along the upper lashes
 BROW_POWDER_TINT, BROW_POWDER_STRENGTH = (0.62, 0.50, 0.44), 0.45
-GLOSS_DROP = 0.20                         # roughness removed where the skin is naturally shinier
+GLOSS_DROP = 0.16                         # roughness removed where the skin is naturally shinier
 SKIN_BASE_ROUGHNESS = None                # None keeps the noise-driven roughness from mhlib.realism_materials
 IRIS_HSV = (0.53, 0.85, 1.05)             # hue shift (0.5 = none), saturation, value applied to the red-brown iris
 SCLERA_GAIN = (1.32, 1.30, 1.28)
