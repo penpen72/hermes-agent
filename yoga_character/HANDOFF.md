@@ -92,6 +92,9 @@ python3 send.py cmd_rebuild.py   # 從零重建角色，約 5 秒
 ```
 
 **參考照片不在 repo 裡**：照片中是真人，照片和從照片衍生的資料不推上 GitHub。
+- **目前的參考圖是第二張**，本機檔名 `ref2.png`（使用者提供的 `12101.png`，角色設定圖）。它同樣不進 repo。
+- 臉部比對工具（`face_metrics.py`、`face_align.py`、`face_tone.py`、`face_outline.py`）讀的是 `ref_face_crop.png`，現在是從 `ref2.png` 右上角那張正面臉裁出來的：寬度 74.2% 以右、高度 33% 以上的區塊。`ref_face_crop_v1.png` 是第一張參考圖的舊裁切。
+- 下面幾點講的是第一張參考圖（`ref.jpg`），只有要重現舊的比對時才需要。
 - **重建角色不需要照片**。
 - 只有跟參考照片比較的工具需要它：`face_metrics.py`、`face_outline.py`、`face_sheet.py`、`quick_sheet.py`、`make_sheets.py` 的臉部對照，以及重新做照片對齊（`cmd_fititer.py`）。
 - 需要時向使用者索取參考圖（原檔名 `12087.jpg`，1048×1562，全身正面照），放到 `yoga_character/ref.jpg`，再執行：
