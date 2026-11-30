@@ -53,7 +53,7 @@ LEG_LONG = 0.5             # MakeHuman "ideal proportions": 1.0 put the crotch 2
 SHOULDER_WIDE = 0.4
 ARM_SLIM = 0.5            # slimmer arms and less deltoid: the shoulders read rounded and bulky otherwise
 CALF_SHAPE = 0.3
-BUST = 0.62                # cup size (0.22 before the second reference, which is curvier)
+BUST = 0.50                # cup size (0.22 before the second reference, which is curvier)
 WAIST_SLIM = 0.8
 HIPS_FULL = 0.48
 THIGH_SLIM = 1.0           # slimmer thighs: with the feet hip-width apart the legs separate below the crotch, as on the reference
@@ -548,7 +548,7 @@ def bridge_bra(bra, rig, bt, recess=0.007):
     (2) a soft run from the fullest point of each cup down to the band. Near the neckline the pull fades, so the edge
     stays on the skin. The fullest points are found on the shell itself (the breast bones' tips sit well outside them)."""
     from mathutils.bvhtree import BVHTree
-    z_band = bt - 0.060
+    z_band = bt - 0.071                                           # top of the band: the fold under the bust
     me = bra.data
     def tree():
         bm = bmesh.new(); bm.from_mesh(me); t = BVHTree.FromBMesh(bm); bm.free(); return t
@@ -569,7 +569,8 @@ def bridge_bra(bra, rig, bt, recess=0.007):
             rows[k] = best
         if rows[k] is None or abs(v.co.x) >= rows[k][0]: continue
         xa, ya = rows[k]; u = abs(v.co.x) / xa; edge = bt + 0.030                  # edge: the neckline's lowest point
-        fade = max(0.0, min(1.0, (edge - v.co.z) / 0.03)); fade = fade * fade * (3 - 2 * fade)
+        fade = max(0.0, min(1.0, (edge - v.co.z) / 0.03)); fade = 0.6 + 0.4 * fade * fade * (3 - 2 * fade)   # the neckline spans the
+        # cleavage too (a little in front of it): following it down made the neckline a V
         target = ya + recess * (1 - u * u)
         if v.co.y > target: v.co.y += (target - v.co.y) * fade
     me.update(); t = tree(); cols = {}
@@ -644,11 +645,13 @@ def make_outfit(body, rig):
                 v.co = v.co * (1 - w) + c * w
     bmn.to_mesh(body.data); bmn.free()
     tips = [(rig.data.bones["breast." + k].tail_local.copy(), 0.075) for k in "LR"]
-    shell(body, "Bra", bra_m, bt - 0.090, nb - 0.05, bra_top, xmax=0.19, push=0.004, exclude=ARM, smooth=90, free_spots=tips)
+    shell(body, "Bra", bra_m, bt - 0.100, nb - 0.05, bra_top, xmax=0.19, push=0.004, exclude=ARM, smooth=90, free_spots=tips)
     bridge_bra(bpy.data.objects["Bra"], rig, bt)
     for sgn in (1, -1): strap(body, rig, bra_m, sgn, SX, bt, nb, yc, neck_y)
-    shell(body, "BraBand", bra_m, bt - 0.093, bt - 0.060, None, xmax=0.19, push=0.0085, thick=0.003, exclude=ARM, smooth=3)
-    cover(bpy.data.objects["BraBand"], bpy.data.objects["Bra"])      # the cups are stretched forward: the band must not cut into them
+    shell(body, "BraBand", bra_m, bt - 0.104, bt - 0.071, None,      # its top edge sits at the fold under the bust
+           xmax=0.19, push=0.0085, thick=0.003, exclude=ARM, smooth=3)
+    cover(bpy.data.objects["BraBand"], bpy.data.objects["Bra"], gap=0.0045)   # in front of the cups' 2.5 mm thick fabric: with less,
+                                                                                   # the cups' lower curves showed through the band
     crotch = (rig.data.bones["upperleg01.L"].head_local + rig.data.bones["upperleg01.R"].head_local) / 2 + Vector((0, 0, -0.07))
     shell(body, "Leggings", leg_m, ft + 0.033, nv + 0.03, None, xmax=0.26, push=0.003,
           free_spots=[(crotch, 0.055)], smooth=25)      # a wider free-smoothing zone bridged the gap between the upper thighs
