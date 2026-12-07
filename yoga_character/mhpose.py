@@ -385,6 +385,7 @@ def warrior2():
     ik("arm.L", (shL.x + 0.62, shL.y, shL.z + 0.01), (shL.x + 0.25, shL.y + 0.3, shL.z - 0.1))
     ik("arm.R", (shR.x - 0.62, shR.y, shR.z + 0.01), (shR.x - 0.25, shR.y + 0.3, shR.z - 0.1))
     aim_hand("L", (shL.x + 0.9, shL.y, shL.z), (0, 0, -1)); aim_hand("R", (shR.x - 0.9, shR.y, shR.z), (0, 0, -1))   # palms down
+    relax_hands(WARRIOR2_FINGERS, 0.0)     # long, slightly parted fingers (the rest pose's read as mittens at the arm's end)
     twist("neck01", (0, 0, 1), 35); twist("head", (0, 0, 1), 30)   # gaze over the front (left) hand
     ground()
 
@@ -425,22 +426,32 @@ DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, finge
 # neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
 # 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (< 0 straightens)
 
+TRIANGLE = dict(head=(0.985, -0.1, 0.12), hand_up=0.22, look=-38.0)   # head bone direction; wrist above the ankle (m);
+WARRIOR2_FINGERS = -0.15                                              # head turn toward the top hand (deg)
+
 def triangle():
     reset()
     drop = 0.16; drop_root(drop)
     set_dirs({"spine05": (0.62, 0, 0.78), "spine04": (0.86, 0, 0.51), "spine03": (0.95, 0, 0.30),
               "spine02": (0.98, 0, 0.18), "spine01": (0.99, 0, 0.12),
-              "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": (0.97, -0.1, 0.2)})
+              "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": TRIANGLE["head"]})
     hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
     aL = Vector((hipL.x + 0.50, -0.02, 0.075)); aR = Vector((hipR.x - 0.50, 0.0, 0.075))
     ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
     ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", (0.2, -1.0))
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
-    ik("arm.L", (aL.x - 0.03, -0.07, aL.z + 0.12), (shL.x, shL.y + 0.4, shL.z))
+    lo = Vector((aL.x - 0.02, -0.075, aL.z + TRIANGLE["hand_up"]))              # the lower hand on the front of the shin
+    ik("arm.L", lo, (shL.x, shL.y + 0.4, shL.z))
     ik("arm.R", (shR.x, shR.y - 0.02, shR.z + 0.50), (shR.x, shR.y + 0.4, shR.z + 0.2))
     aim_hand("R", (shR.x, shR.y - 0.02, shR.z + 0.8), (0, -1, 0))                # top hand: palm faces forward, like the chest
-    aim_hand("L", (aL.x - 0.03, -0.07, aL.z - 0.2), (0, 1, 0))                   # lower hand rests on the front of the shin
-    twist("head", (0.95, 0, 0.3), -55)            # look up toward the raised hand
+    aim_hand("L", lo + Vector((0.01, 0.0, -0.2)), (0, 1, 0))                   # fingers down the shin, the palm on it
+    relax_hands(0.0, 0.0)
+    for f in range(2, 6):                         # the lower hand's fingers curl round the shin
+        for j, deg in ((1, 10), (2, 25), (3, 15)):
+            pb = rig().pose.bones.get("finger%d-%d.L" % (f, j))
+            if pb is not None: pb.rotation_euler.x = _CURL_SIGN.get(pb.name, 1.0) * math.radians(deg)
+    bpy.context.view_layer.update()
+    twist("head", (0.95, 0, 0.3), TRIANGLE["look"])   # look up toward the raised hand
     ground()
 
 def tadasana():
