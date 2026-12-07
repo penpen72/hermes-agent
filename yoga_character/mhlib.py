@@ -652,9 +652,17 @@ def make_outfit(body, rig):
            xmax=0.19, push=0.0085, thick=0.003, exclude=ARM, smooth=3)
     cover(bpy.data.objects["BraBand"], bpy.data.objects["Bra"], gap=0.0045)   # in front of the cups' 2.5 mm thick fabric: with less,
                                                                                    # the cups' lower curves showed through the band
-    crotch = (rig.data.bones["upperleg01.L"].head_local + rig.data.bones["upperleg01.R"].head_local) / 2 + Vector((0, 0, -0.07))
+    from mathutils.bvhtree import BVHTree
+    hips = (rig.data.bones["upperleg01.L"].head_local + rig.data.bones["upperleg01.R"].head_local) / 2
+    crotch = hips + Vector((0, 0, -0.07))
+    # the leggings followed the skin into the front of the crotch (a camel toe) and into the top of the cleft between
+    # the buttocks (a dark hole under the waistband): fabric bridges both
+    bmc = bmesh.new(); bmc.from_mesh(body.data); tc = BVHTree.FromBMesh(bmc); bmc.free()
+    front = tc.ray_cast(hips + Vector((0, -0.5, -0.04)), Vector((0, 1, 0)))[0]
+    back = tc.ray_cast(hips + Vector((0, 0.5, -0.03)), Vector((0, -1, 0)))[0]          # (cleft 25 mm deep -> 10)
     shell(body, "Leggings", leg_m, ft + 0.033, nv + 0.03, None, xmax=0.26, push=0.003,
-          free_spots=[(crotch, 0.055)], smooth=25)      # a wider free-smoothing zone bridged the gap between the upper thighs
+          free_spots=[(crotch, 0.055), (front, 0.04), (back, 0.08)], smooth=25)   # a wider crotch zone bridged the gap
+                                                                                    # between the upper thighs
     lg = bpy.data.objects["Leggings"]
     band = lg.data.attributes.new("waistband", "FLOAT", "POINT")
     for v in lg.data.vertices:                      # 1 above the waistband seam, 0 below (rest pose, follows deformation)

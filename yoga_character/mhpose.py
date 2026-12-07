@@ -53,6 +53,8 @@ def smile(amount=None, jaw_deg=0.0):
 
 LIP_SEAL = None          # (oris01 dz, oris05 dz) found once per build by calibrate_lip_seal()
 JAW_CLOSE = 0.0         # degrees the jaw closes so the lips meet (found by calibrate_lip_seal)
+THUMB_IN = 15.0             # relaxed hands: the thumb turned in toward the index finger by this much (deg)
+TREE_SOLE = (0.13, 0.23)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
 
 def _lip_midline(body):
     """Rest-mesh indices of the upper- and lower-lip midline vertices nearest the lip contact line."""
@@ -289,6 +291,19 @@ def relax_hands(curl=1.0, thumb=0.5):
                     return (tip.tail - mid.tail).length
                 _CURL_SIGN[key] = 1.0 if gap(8) < gap(-8) else -1.0
             pb.rotation_euler.z = _CURL_SIGN[key] * math.radians(deg) * min(1.0, curl)
+    # the thumb in by the index finger: in the rest pose it stands well off it, and the hanging hand read as a claw
+    for side in ("L", "R"):
+        pb = r.pose.bones.get("finger1-1." + side); tip = r.pose.bones.get("finger1-3." + side)
+        idx = r.pose.bones.get("finger2-2." + side)
+        if pb is None or tip is None or idx is None: continue
+        key = pb.name + ":in"
+        if key not in _CURL_SIGN:
+            def gap(ax, a):
+                old = getattr(pb.rotation_euler, ax); setattr(pb.rotation_euler, ax, math.radians(a))
+                bpy.context.view_layer.update(); d = (tip.tail - idx.head).length
+                setattr(pb.rotation_euler, ax, old); return d
+            _CURL_SIGN[key] = min(((ax, sg) for ax in "yz" for sg in (1.0, -1.0)), key=lambda t: gap(t[0], 10 * t[1]))
+        ax, sg = _CURL_SIGN[key]; setattr(pb.rotation_euler, ax, sg * math.radians(THUMB_IN) * min(1.0, curl))
     bpy.context.view_layer.update()
 
 def ground():
@@ -329,9 +344,16 @@ def tree():
     flat_foot("R", (-0.1, -1.0))
     # left foot sole on the inner right thigh, knee open to the side
     kneeR = wpos("lowerleg01.R")
-    sole = Vector((hipR.x + 0.075, -0.03, kneeR.z + 0.17))                    # inner right thigh, well above the knee
+    # the ankle high on the inner right thigh (heel by the groin, toes well above the knee: at knee + 0.17, and on the
+    # thigh's surface, the foot sank into the thigh and its toes showed at the knee, the placement teachers warn against)
+    sole = Vector((hipR.x + TREE_SOLE[0], -0.03, kneeR.z + TREE_SOLE[1]))
     ik("leg.L", sole, (0.65, -0.15, 0.55))
-    aim("foot.L", (sole.x - 0.01, sole.y - 0.02, sole.z - 0.15))
+    # toes down, the sole turned to the thigh: the top of the foot faces out (+x). The ankle sits a foot's depth off
+    # the thigh (with the ankle on its surface the foot went into the thigh, heel and toes poking out by the knee)
+    r_ = rig(); b = r_.data.bones["foot.L"]; M = (r_.matrix_world @ b.matrix_local).to_3x3()
+    cand = {"TRACK_X": M.col[0], "TRACK_NEGATIVE_X": -M.col[0], "TRACK_Z": M.col[2], "TRACK_NEGATIVE_Z": -M.col[2]}
+    aim("foot.L", (sole.x - 0.01, sole.y - 0.02, sole.z - 0.15), up_point=sole + Vector((0.3, 0, 0)),
+        up_axis=max(cand, key=lambda k: cand[k].z))
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
     top = max(shL.z, shR.z) + 0.43
     ik("arm.L", (0.022, -0.03, top), (0.55, 0.05, shL.z + 0.25))
