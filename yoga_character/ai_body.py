@@ -52,9 +52,10 @@ PANEL_EDGE = 0.003   # ... the paint's edge this soft
 NAPE_TOP = 0.003     # under the GLB's hairline at the back of the neck from this far down, texels darker than the neck
 NAPE_DARK = (0.95, 0.65)    # take its colour: from none at this share of its luminance to all at this one (the
                             # cut ponytail's shadow was a grey band there, and its texture carried dark specks)
-NAPE_HAIR = dict(strands=9000, points=16, step=0.004, lift=(0.0005, 0.004), radius=0.000038, width=0.045,
-                 wander=0.0015, seed=7)    # hair over the back of the head into the tie: lift = height above the
-                                           # surface at the root and at the tie, wander = sideways amplitude
+NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), radius=0.000038, width=0.045,
+                 nape=3.0, wander=0.0015, seed=7)    # hair over the back of the head into the tie: lift = height
+                     # above the surface at the root and at the tie; roots are 1 + nape times as dense under the
+                     # occiput; wander = sideways amplitude
 CONFORM_REACH = 0.04 # under the opaque GLB, our surface within this distance is pressed in ...
 CONFORM_DEPTH = 0.004    # ... to this far below it
 HEAD_PARTS = ("Eyes", "Eyelashes", "Lashes", "BrowHairs", "Teeth", "Tongue", "MouthInner", "Hair", "ScalpHair", "Bangs",
@@ -65,6 +66,7 @@ PONYTAIL_OFF = 0.115     # (our head's size) GLB hair behind its head, further t
 HAIR_LUMA = 0.30         # GLB texture darker than this is hair
 HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
 CLOSE_R = 0.12           # (our head's size) openings in the GLB this close to its head's centre, behind it, are closed
+HOLE_REACH, HOLE_SIZE = 1.5, 0.025     # and holes under HOLE_SIZE across within HOLE_REACH times that are filled
 BODY_TONE = (1.21, 1.27, 1.35)   # our skin multiplied to meet the GLB's paler, pinker skin (median skin albedo:
                                  # GLB sRGB 240/196/173, our body 216/174/150)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -202,9 +204,10 @@ def trim(ai, label, sdist, piece, hf, rig):
     _set_attr(am, "isbra", bra)
     _delete(am, arms | tail | strands)
     closed = _close_head(am, hc, CLOSE_R / s)
+    holes = _fill_holes(am, hc, HOLE_REACH * CLOSE_R / s, HOLE_SIZE / s)
     for p in am.polygons: p.use_smooth = True
     return {"arms": int(arms.sum()), "ponytail": int(tail.sum()), "strands": int((strands & ~tail).sum()), "closed": closed,
-            "left": len(am.vertices)}
+            "holes_filled": holes, "left": len(am.vertices)}
 
 def _close_head(am, hc, reach):
     """Cutting the ponytail opened the GLB's head where the ponytail grew out of it: at the nape (10 x 8 cm) and up the
@@ -212,14 +215,9 @@ def _close_head(am, hc, reach):
     `reach` of its centre, behind it) gets a dome from its rim to the rim's mean distance from the centre, in a colour
     of the GLB's own hair. Its rim is where the GLB has a boundary edge that no other edge lies on (glTF splits the
     mesh along texture seams, and those come in pairs)."""
-    from collections import Counter, defaultdict
     rgb = _vertex_rgb(am); hc = np.array(hc)
     bm = bmesh.new(); bm.from_mesh(am); uvl = bm.loops.layers.uv.active
-    key = lambda v: tuple(np.round(np.array(v.co) / 1e-6).astype(np.int64))
-    bnd = [(key(e.verts[0]), key(e.verts[1]), e) for e in bm.edges if e.is_boundary]
-    cnt = Counter(frozenset(k[:2]) for k in bnd); adj = defaultdict(set); rim = {}
-    for a, b, e in bnd:
-        if cnt[frozenset((a, b))] == 1: adj[a].add(b); adj[b].add(a); rim[a] = e.verts[0]; rim[b] = e.verts[1]
+    adj, rim, comps = _rims(bm)
     near = [v for v in bm.verts if np.linalg.norm(np.array(v.co) - hc) < reach and v.link_loops]
     hair = [v for v in near if rgb[v.index] @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA]
     med = np.median([rgb[v.index] for v in hair], 0); hairs = set(hair)
@@ -228,13 +226,8 @@ def _close_head(am, hc, reach):
     uv = tuple(sum((lp[uvl].uv for lp in f.loops), Vector((0, 0))) / 3)                  # edge may be another's colour
     fade, bra = bm.verts.layers.float.get("aifade"), bm.verts.layers.float.get("isbra")
     dl = bm.verts.layers.float.get("dome") or bm.verts.layers.float.new("dome")      # (the nape's hair grows from it)
-    seen, closed = set(), 0
-    for start in list(adj):
-        if start in seen: continue
-        comp, st = [], [start]
-        while st:
-            k = st.pop()
-            if k not in seen: seen.add(k); comp.append(k); st.extend(adj[k])
+    closed = 0
+    for comp in comps:
         P = np.array([tuple(rim[k].co) for k in comp]); c = P.mean(0)
         if len(comp) < 30 or np.linalg.norm(c - hc) > reach or c[1] < hc[1]: continue
         order = _walk_loop(comp, adj)        # along the rim's own edges (sorting by angle zig-zagged on the curved
@@ -260,6 +253,62 @@ def _close_head(am, hc, reach):
         closed += 1
     bm.to_mesh(am); bm.free()
     return closed
+
+def _rims(bm):
+    """The GLB's true boundary: edges on its boundary that no other edge lies on (glTF splits the mesh along texture
+    seams, and those come in pairs). Returns each position key's neighbouring keys, a vertex at each key, and the
+    keys grouped into connected loops."""
+    from collections import Counter, defaultdict
+    key = lambda v: tuple(np.round(np.array(v.co) / 1e-6).astype(np.int64))
+    bnd = [(key(e.verts[0]), key(e.verts[1]), e) for e in bm.edges if e.is_boundary]
+    cnt = Counter(frozenset(k[:2]) for k in bnd); adj = defaultdict(set); rim = {}
+    for a, b, e in bnd:
+        if cnt[frozenset((a, b))] == 1: adj[a].add(b); adj[b].add(a); rim[a] = e.verts[0]; rim[b] = e.verts[1]
+    seen, comps = set(), []
+    for start in list(adj):
+        if start in seen: continue
+        comp, st = [], [start]
+        while st:
+            k = st.pop()
+            if k not in seen: seen.add(k); comp.append(k); st.extend(adj[k])
+        comps.append(comp)
+    return adj, rim, comps
+
+def _fill_holes(am, hc, reach, size):
+    """Small holes near the head (within `reach` of its centre, under `size` across) get a fan of triangles to their
+    centre. About 30 of them, 1-16 mm, were left along the hairline at the nape, between the dome and its rim: through
+    them the inside of the neck's front showed as black dots. A loop the GLB already covers is left alone (where a
+    dome took another copy of a rim vertex, its rim stays a boundary). A new vertex takes the mean of its rim's float
+    attributes, the UV of one rim vertex (one texel's colour) and its bone weights (none exist before bind)."""
+    from mathutils.bvhtree import BVHTree
+    bm = bmesh.new(); bm.from_mesh(am); uvl = bm.loops.layers.uv.active; dfl = bm.verts.layers.deform.active
+    flt = list(bm.verts.layers.float.values()); hc = np.array(hc); tree = BVHTree.FromBMesh(bm)
+    adj, rim, comps = _rims(bm); filled = 0
+    for comp in comps:
+        P = np.array([tuple(rim[k].co) for k in comp]); c = P.mean(0)
+        if len(comp) < 3 or np.ptp(P, 0).max() > size or np.linalg.norm(c - hc) > reach: continue
+        n = np.linalg.svd(P - c)[2][2]; n = n if n @ (c - hc) > 0 else -n
+        h = tree.ray_cast(Vector(c + n * 0.006), Vector(-n), 0.03)
+        if h[0] is not None and (h[0] - Vector(c)).length < 0.003: continue
+        order = _walk_loop(comp, adj)
+        if order is None: continue
+        vs = [rim[comp[i]] for i in order]; uv = vs[0].link_loops[0][uvl].uv.copy()
+        centre = bm.verts.new(tuple(c))
+        for L in flt: centre[L] = float(np.mean([v[L] for v in vs]))
+        if dfl is not None:
+            for g, w in vs[0][dfl].items(): centre[dfl][g] = w
+        for i in range(len(vs)):
+            a, b = vs[i], vs[(i + 1) % len(vs)]
+            e = bm.edges.get((a, b)); nb = e.link_faces[0] if e is not None and e.link_faces else None
+            if nb is not None and any(lp.vert is a and lp.link_loop_next.vert is b for lp in nb.loops): a, b = b, a
+            try: f = bm.faces.new((a, b, centre))      # wound against its neighbour across a-b: their normals agree
+            except ValueError: continue
+            f.smooth = True
+            for lp in f.loops:
+                lp[uvl].uv = uv if lp.vert is centre else next(l for l in lp.vert.link_loops if l.face is not f)[uvl].uv
+        filled += 1
+    bm.to_mesh(am); bm.free()
+    return filled
 
 def _walk_loop(comp, adj):
     """Indices into `comp` in the order its rim runs (each key two neighbours), or None where the rim branches."""
@@ -566,7 +615,8 @@ def _tint_nape(am, rig, bs):
     back = (co[:, 1] > yc) & (co[:, 2] > nz - 0.04)
     zh = np.percentile(co[back & hair & (np.abs(co[:, 0]) < 0.05) & (co[:, 2] > nz + 0.03), 2], 5)        # the hairline
     side = 1 - _smooth((np.abs(co[:, 0]) - 0.05) / 0.03)
-    w = np.where(back & ~dome, side * _smooth((zh - NAPE_TOP - co[:, 2]) / 0.01) * (1 - _get_attr(am, "isbra")), 0.0)
+    zone = (co[:, 1] > yc - 0.04) & (co[:, 2] > nz - 0.04)        # (the nape's hollow lies level with the neck bone)
+    w = np.where(zone & ~dome, side * _smooth((zh - NAPE_TOP - co[:, 2]) / 0.01) * (1 - _get_attr(am, "isbra")), 0.0)
     ref = back & ~hair & (np.abs(co[:, 0]) < 0.04) & (co[:, 2] > zh - 0.10) & (co[:, 2] < zh - 0.06)
     c = np.median(rgb[ref], 0); lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
     luma = float(lin @ np.array([0.2126, 0.7152, 0.0722]))
@@ -603,14 +653,16 @@ def _nape_hair(ai, rig, hc, tree):
     A, B, C = co[T[:, 0]], co[T[:, 1]], co[T[:, 2]]; cen = (A + B + C) / 3
     area = 0.5 * np.linalg.norm(np.cross(B - A, C - A), axis=1)
     wgt = (area * hair[T].all(1) * (fade[T].min(1) > 0.99) * (cen[:, 1] > hc[1] + 0.01) * (cen[:, 2] < base.z - 0.03)
-           * (1 - _smooth((np.abs(cen[:, 0]) - P["width"]) / 0.03)))
+           * (1 - _smooth((np.abs(cen[:, 0]) - P["width"]) / 0.03))
+           * (1 + P["nape"] * _smooth((hc[2] - 0.05 - cen[:, 2]) / 0.03)))      # (only roots below cover the nape)
+    out = lambda q, n: n if n.dot(q - Vector(hc)) > 0 else -n                   # (a quarter of the GLB's faces face in)
     f = rs.choice(len(T), P["strands"], p=wgt / wgt.sum()); r1, r2 = np.sqrt(rs.random(len(f))), rs.random(len(f))
     roots = A[f] * (1 - r1)[:, None] + B[f] * (r1 * (1 - r2))[:, None] + C[f] * (r1 * r2)[:, None]
     u, v = np.linalg.svd(np.eye(3) - np.outer(d, d))[0][:, :2].T            # across the tie's axis
     ends = tie + d * 0.012 + np.outer(rs.normal(0, 0.004, len(f)), u) + np.outer(rs.normal(0, 0.004, len(f)), v)
     lo, hi = P["lift"]; step = P["step"]; strands = []
     for s in range(len(f)):
-        q, n, _, _ = tree.find_nearest(Vector(roots[s])); p = q + n * lo; pts = [p]; D0 = (base - p).length
+        q, n, _, _ = tree.find_nearest(Vector(roots[s])); n = out(q, n); p = q + n * lo; pts = [p]; D0 = (base - p).length
         amp, ph, wl = rs.uniform(0, P["wander"]), rs.uniform(0, 6.3), rs.uniform(0.03, 0.06); run = 0.0
         for _ in range(200):
             to = base - p
@@ -619,7 +671,8 @@ def _nape_hair(ai, rig, hc, tree):
             if t.length < 1e-6: break
             t.normalize(); run += step
             p = p + t * step + n.cross(t) * (amp * (math.sin(run / wl * 6.283 + ph) - math.sin((run - step) / wl * 6.283 + ph)))
-            q, n, _, _ = tree.find_nearest(p); p = q + n * (lo + (hi - lo) * _smooth(1 - (base - q).length / D0)); pts.append(p)
+            q, n, _, _ = tree.find_nearest(p); n = out(q, n); p = q + n * (lo + (hi - lo) * _smooth(1 - (base - q).length / D0))
+            pts.append(p)
         e = Vector(ends[s]); pts += [p.lerp(e, k / 3) for k in (1, 2, 3)]
         X = np.array(pts); L = np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
         S = np.linspace(0, L[-1], P["points"]); strands.append(np.stack([np.interp(S, L, X[:, k]) for k in range(3)], 1))
@@ -701,6 +754,14 @@ def _bra_panels(body, am, rig, skin):
     nt.nodes["BraPanelColor"].inputs[7].default_value = (*lin, 1)
     return out
 
+def _shrink(me, mask, rings):
+    """`mask` less its outer `rings` rings of vertices (a Mask modifier drops every face with a masked vertex)."""
+    ed = np.empty(len(me.edges) * 2, np.int64); me.edges.foreach_get("vertices", ed); ed = ed.reshape(-1, 2); mask = mask.copy()
+    for _ in range(rings):
+        bad = np.zeros(len(mask), bool); np.logical_or.at(bad, ed[:, 0], ~mask[ed[:, 1]]); np.logical_or.at(bad, ed[:, 1], ~mask[ed[:, 0]])
+        mask &= ~bad
+    return mask
+
 def _mask(ob, group, hidden):
     """Hide these vertices of `ob` with a Mask modifier after its armature (no loose edges: see mhlib)."""
     import mhlib
@@ -748,14 +809,13 @@ def attach(ai, hf):
         for v in ob.data.vertices:
             n = (R3 @ v.normal).normalized(); h = tree.ray_cast(M @ v.co - n * COVER_NEAR, n, 2 * COVER_NEAR)
             hid[v.index] = h[0] is not None and face_fade[h[2]] > 0.99
-        ed = np.empty(len(ob.data.edges) * 2, np.int64); ob.data.edges.foreach_get("vertices", ed); ed = ed.reshape(-1, 2)
-        for _ in range(COVER_RINGS):
-            bad = np.zeros(len(hid), bool); np.logical_or.at(bad, ed[:, 0], ~hid[ed[:, 1]]); np.logical_or.at(bad, ed[:, 1], ~hid[ed[:, 0]])
-            hid &= ~bad
-        return np.nonzero(hid)[0].tolist()
+        return np.nonzero(_shrink(ob.data, hid, COVER_RINGS))[0].tolist()
     B = rig.data.bones; z_sh = (rig.matrix_world @ ((B["upperarm01.L"].head_local + B["upperarm01.R"].head_local) / 2)).z
     Pb = _co(body)
-    above = Pb[:, 2] > z_sh + 0.022 + 0.9 * np.maximum(0.0, np.abs(Pb[:, 0]) - 0.032)                  # our neck and head
+    above = Pb[:, 2] > z_sh + 0.022 + 0.9 * np.maximum(0.0, np.abs(Pb[:, 0]) - 0.032)                  # our neck and head,
+    Pr = Pb @ np.array(to_rig)[:3, :3].T + np.array(to_rig)[:3, 3]          # where the GLB's surface nearest them is
+    for i in np.nonzero(above)[0]: above[i] = face_fade[tree.find_nearest(Vector(Pr[i]))[2]] > 0.99   # opaque: beside
+    above = _shrink(body.data, above, COVER_RINGS)          # the straps its skin is gone, and our shoulders showed a hole
     lg = bpy.data.objects.get("Leggings")
     info = {"nape_tinted": nape, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above)}}
     if lg is not None: info["conformed"]["Leggings"] = _conform(lg, tree, face_fade, to_rig, np.zeros(len(lg.data.vertices), bool))
