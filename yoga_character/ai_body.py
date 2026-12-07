@@ -64,6 +64,9 @@ BRA_PARTS = ("Bra", "BraBand", "StrapL", "StrapR")      # ours: hidden (shown as
                                                          # and stuck out through it)
 PONYTAIL_OFF = 0.115     # (our head's size) GLB hair behind its head, further than this from the head's centre: its ponytail
 HAIR_LUMA = 0.30         # GLB texture darker than this is hair
+BANG_LAYER = (0.0015, 0.03, 0.015, 0.04, 0.07)   # the bangs: GLB surface 1.5-30 mm behind a vertex towards the head's
+                         # centre, above the eyes by 1.5 cm, 4 cm in front of the centre, within 7 cm of the middle
+BANG_LIGHT = (0.08, 0.20)    # texel luminance (linear) from which their undersides are darkened, to which fully
 HAIR_SHINE = dict(luma=(0.06, 0.15), roughness=0.72, specular=0.2)     # the GLB's hair: duller than its skin
 HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
 CLOSE_R = 0.12           # (our head's size) openings in the GLB this close to its head's centre, behind it, are closed
@@ -668,6 +671,37 @@ def _tint_nape(am, rig, bs):
     mx.inputs[7].default_value = (*lin, 1)
     return int((w > 0.5).sum())
 
+def _tint_bangs(am, hc, ez, tree, bs):
+    """The GLB's bangs are layers of strands lying over the forehead, and its texture painted the forehead onto their
+    undersides and the webs between them: cream streaks in the fringe. Above the brows and in front of the head, a
+    vertex with the GLB's surface just behind it (towards the head's centre: BANG_LAYER) is hair (point attribute
+    'bangtint'); there texels as light as the skin are multiplied to the fringe's own dark brown, by how light they are.
+    The forehead seen between the strands has nothing behind it and keeps its colour. Rest pose, the rig's space."""
+    co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3); hc = np.array(hc)
+    near, reach, above, ahead, half = BANG_LAYER
+    lay = np.zeros(len(co))
+    for i in np.nonzero((co[:, 1] < hc[1] - ahead) & (co[:, 2] > ez + above) & (np.abs(co[:, 0]) < half))[0]:
+        p = Vector(co[i]); d = (Vector(hc) - p).normalized()
+        lay[i] = tree.ray_cast(p + d * near, d, reach)[0] is not None
+    lay = _surface_blur(am, co, lay, 3)
+    rgb = _vertex_rgb(am); L = rgb @ np.array([0.30, 0.59, 0.11]); lin = lambda c: np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    ratio = lin(np.median(rgb[(lay > 0.5) & (L < HAIR_LUMA)], 0)) / lin(np.median(rgb[(lay > 0.5) & (L > 0.5)], 0))
+    _set_attr(am, "bangtint", lay)
+    nt = bs.id_data
+    def node(kind, name):
+        n = nt.nodes.get(name) or nt.nodes.new(kind); n.name = name; return n
+    at = node("ShaderNodeAttribute", "BangTintAttr"); at.attribute_name = "bangtint"
+    src = bs.inputs["Base Color"].links[0].from_socket
+    mx = node("ShaderNodeMix", "BangTint"); mx.data_type = "RGBA"; mx.blend_type = "MULTIPLY"
+    if src.node != mx: nt.links.new(src, mx.inputs[6]); nt.links.new(mx.outputs[2], bs.inputs["Base Color"])
+    lu = node("ShaderNodeRGBToBW", "BangLuma"); nt.links.new(mx.inputs[6].links[0].from_socket, lu.inputs[0])
+    lt = node("ShaderNodeMapRange", "BangLight"); lt.clamp = True; nt.links.new(lu.outputs[0], lt.inputs["Value"])
+    lt.inputs["From Min"].default_value, lt.inputs["From Max"].default_value = BANG_LIGHT
+    fac = node("ShaderNodeMath", "BangFac"); fac.operation = "MULTIPLY"
+    nt.links.new(at.outputs["Fac"], fac.inputs[0]); nt.links.new(lt.outputs[0], fac.inputs[1]); nt.links.new(fac.outputs[0], mx.inputs[0])
+    mx.inputs[7].default_value = (*ratio, 1)
+    return int((lay > 0.5).sum())
+
 def _nape_hair(ai, rig, hc, tree):
     """The back of the GLB's head was its ponytail's root; cut, it is a dome (_close_head) in one colour, which showed
     as a smooth fan under the hair cap's edge. Hair now grows there and over the back of the head (the GLB's hair, the
@@ -835,7 +869,8 @@ def attach(ai, hf):
     ls = np.empty(len(am.polygons), np.int64); am.polygons.foreach_get("loop_start", ls)
     face_fade = np.minimum.reduceat(fade[vi], ls)
     bm = bmesh.new(); bm.from_mesh(am); tree = BVHTree.FromBMesh(bm); bm.free()
-    to_rig = rig.matrix_world.inverted()
+    to_rig = rig.matrix_world.inverted(); hc = to_rig @ Vector(hf["head_c"])
+    bangs = _tint_bangs(am, hc, mhlib.eye_level(body)[0], tree, bs)
     def covered(ob):           # shrunk by COVER_RINGS: our faces are ~1 cm, and masking one at the GLB's edge cut a
         M = to_rig @ ob.matrix_world; R3 = M.to_3x3()                  # jagged hole that showed the GLB's inside
         hid = np.zeros(len(ob.data.vertices), bool)
@@ -850,7 +885,7 @@ def attach(ai, hf):
     for i in np.nonzero(above)[0]: above[i] = face_fade[tree.find_nearest(Vector(Pr[i]))[2]] > 0.99   # opaque: beside
     above = _shrink(body.data, above, COVER_RINGS)          # the straps its skin is gone, and our shoulders showed a hole
     lg = bpy.data.objects.get("Leggings")
-    info = {"nape_tinted": nape, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above)}}
+    info = {"nape_tinted": nape, "bangs_tinted": bangs, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above)}}
     if lg is not None: info["conformed"]["Leggings"] = _conform(lg, tree, face_fade, to_rig, np.zeros(len(lg.data.vertices), bool))
     hidden = set(covered(body)) | set(np.nonzero(above)[0].tolist()) | set(mhlib.covered_by(body, ["Leggings"]))
     info["body_masked"] = _mask(body, "covered", sorted(hidden))
@@ -860,7 +895,6 @@ def attach(ai, hf):
         if o is not None: o.hide_render = True
     # our ponytail starts on the GLB's hair, where ours started on our head, in the same direction
     if "pony_tie" in rig.keys():
-        hc = to_rig @ Vector(hf["head_c"])                                             # rest space = the rig's space
         d = Vector(hf["R"].T @ np.array(tuple(rig["pony_dir"]))).normalized(); old = Vector(rig["pony_tie"])
         hit = tree.ray_cast(hc + d * 0.3, -d)
         if hit[0] is not None:
