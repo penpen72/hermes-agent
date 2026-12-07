@@ -52,7 +52,7 @@ PANEL_EDGE = 0.003   # ... the paint's edge this soft
 NAPE_TOP = 0.003     # under the GLB's hairline at the back of the neck from this far down, texels darker than the neck
 NAPE_DARK = (0.95, 0.65)    # take its colour: from none at this share of its luminance to all at this one (the
                             # cut ponytail's shadow was a grey band there, and its texture carried dark specks)
-NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), radius=0.000038, width=0.045,
+NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), radius=0.00006, width=0.045,
                  nape=3.0, wander=0.0015, seed=7)    # hair over the back of the head into the tie: lift = height
                      # above the surface at the root and at the tie; roots are 1 + nape times as dense under the
                      # occiput; wander = sideways amplitude

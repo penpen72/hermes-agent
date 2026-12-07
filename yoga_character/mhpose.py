@@ -239,6 +239,16 @@ def aim_hand(side, finger_point, palm_dir):
         pf.matrix = pf.matrix @ Matrix.Rotation(t * FOREARM_TWIST_SHARE, 4, "Y")   # its tail (the wrist) stays put: IK unchanged
         bpy.context.view_layer.update()
 
+def level_thumb(side):
+    """A hand flat on the floor: the thumb, which in the rest pose points down from the palm (6 cm below the knuckles
+    with the palm down: the hand stood on its tip), turned at its base to end level with the middle fingertip."""
+    r = rig(); pb = r.pose.bones["finger1-1." + side]; h = wpos("finger1-1." + side)
+    tip = wpos("finger1-3." + side, "tail"); want = tip.copy(); want.z = wpos("finger3-3." + side, "tail").z
+    want = h + (want - h).normalized() * (tip - h).length
+    R = (tip - h).rotation_difference(want - h).to_matrix().to_4x4(); hl = pb.head.copy()
+    pb.matrix = Matrix.Translation(hl) @ R @ Matrix.Translation(-hl) @ pb.matrix   # (rig rotation-free: world = rig axes)
+    bpy.context.view_layer.update()
+
 def flat_foot(side, heading=None, toe_up_deg=0.0):
     """Plant a foot: keep the foot bone's rest pitch (sole flat on the floor), turn it to `heading` (x, y)."""
     r = rig(); b = r.data.bones["foot." + side]
@@ -393,18 +403,27 @@ def downdog():
 def _downdog(tilt):
     a = math.radians(tilt)
     spine = (0, -math.cos(a), -math.sin(a))
-    set_dirs({"spine05": spine, "spine04": spine, "spine03": spine, "spine02": spine, "spine01": spine,
-              "neck01": (0, -0.55, -0.83), "neck02": (0, -0.5, -0.86), "neck03": (0, -0.45, -0.89), "head": (0, -0.4, -0.92)})
+    along = lambda deg: (0, -math.cos(a + math.radians(deg)), -math.sin(a + math.radians(deg)))
+    n1, n2, n3, hd = DOWNDOG["neck"]          # the neck and head in line with the arms: the head between them, the crown
+    set_dirs({"spine05": spine, "spine04": spine, "spine03": spine, "spine02": spine, "spine01": spine,     # to the floor
+              "neck01": along(n1), "neck02": along(n2), "neck03": along(n3), "head": along(hd)})
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R"); hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
     arm_dir = Vector(spine).normalized()
     reach = 0.56
     hL = shL + arm_dir * reach + Vector((0.03, 0, 0)); hR = shR + arm_dir * reach + Vector((-0.03, 0, 0))
     ik("arm.L", hL, (shL.x + 0.4, shL.y, shL.z + 0.3)); ik("arm.R", hR, (shR.x - 0.4, shR.y, shR.z + 0.3))
-    aim_hand("L", hL + Vector((0.03, -0.15, -0.02)), (0, 0, -1)); aim_hand("R", hR + Vector((-0.03, -0.15, -0.02)), (0, 0, -1))   # palms on the floor
+    lift = DOWNDOG["hand_lift"]                # palms flat on the floor, fingers forward (pointing down, the hands stood
+    aim_hand("L", hL + Vector((0.03, -0.15, lift)), (0, 0, -1)); aim_hand("R", hR + Vector((-0.03, -0.15, lift)), (0, 0, -1))   # on their fingertips)
+    relax_hands(DOWNDOG["fingers"], DOWNDOG["fingers"])   # and the rest pose's curled fingers straightened and spread
+    for s_ in ("L", "R"): level_thumb(s_)
     leg_dir = Vector((0, 0.40, -0.92)).normalized()
     fL = hipL + leg_dir * 0.86; fR = hipR + leg_dir * 0.86
     ik("leg.L", fL, (hipL.x, hipL.y - 0.6, hipL.z - 0.3)); ik("leg.R", fR, (hipR.x, hipR.y - 0.6, hipR.z - 0.3))
-    aim("foot.L", fL + Vector((0, -0.16, -0.05))); aim("foot.R", fR + Vector((0, -0.16, -0.05)))
+    flat_foot("L", (0.05, -1.0), -DOWNDOG["heel_lift"]); flat_foot("R", (-0.05, -1.0), -DOWNDOG["heel_lift"])   # heels to the floor
+
+DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=-0.6)
+# neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
+# 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (< 0 straightens)
 
 def triangle():
     reset()
@@ -480,12 +499,22 @@ STAND = dict(foot_x=0.100, toe_out=0.20, hand_x=0.215, hand_drop=0.045, shoulder
 POSES = {"stand": stand, "tadasana": tadasana, "mountain": mountain, "tree": tree, "warrior2": warrior2, "downdog": downdog, "triangle": triangle}
 
 def frame_and_render(path, ang, elev=4, pad=1.12, res=(900, 900), samples=96):
-    sc = bpy.context.scene; dg = bpy.context.evaluated_depsgraph_get(); pts = []
+    sc = bpy.context.scene; pts = []; body = bpy.data.objects["Body"]
+    off = [(m, m.show_viewport) for m in body.modifiers if m.type == "MASK"]
+    for m, _ in off: m.show_viewport = False    # the whole body: masked where clothes or the AI model cover it (in
+    bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()     # downward dog the hips were cut off)
     for n in ("Body", "Hair", "Bun"):
-        ob = bpy.data.objects[n].evaluated_get(dg); me = ob.to_mesh()
+        o = bpy.data.objects.get(n)
+        if o is None or (n != "Body" and o.hide_render): continue
+        ob = o.evaluated_get(dg); me = ob.to_mesh()
         pts += [ob.matrix_world @ v.co for v in list(me.vertices)[::5]]; ob.to_mesh_clear()
-    tail = bpy.data.objects.get("Ponytail")
-    if tail is not None: pts += [tail.matrix_world @ Vector(c) for c in tail.bound_box]
+    for m, v in off: m.show_viewport = v
+    bpy.context.view_layer.update()
+    tail = bpy.data.objects.get("Ponytail")     # its points, laid in the rig's space for this pose (style_ponytail): a
+    if tail is not None and not tail.hide_render:                 # curves object hidden in the viewport is never evaluated,
+        import numpy as np                                        # its bound box and matrix_world are stale
+        P = np.empty(len(tail.data.points) * 3); tail.data.position_data.foreach_get("vector", P); R = rig().matrix_world
+        pts += [R @ Vector(p) for p in P.reshape(-1, 3)[::97]]
     lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
     hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
     c = (lo + hi) / 2
