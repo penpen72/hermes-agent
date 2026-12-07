@@ -11,6 +11,8 @@ body they showed as dark smudges along the texture seams: on the bra's straps an
 below the shoulders take the colour of the nearest clean texel of their own island (another island's colour put
 skin-coloured notches into the waistband); texels no triangle covers take the nearest clean texel's colour. (Cleaning
 the neck too, judging hair by how brown its island was, recoloured patches of the back of the head.)
+Dark texels tinted violet (about 850, mostly in the hair: one showed as a violet dot on the bangs) lose their blue
+down to the hair's share of green.
 """
 import sys
 import numpy as np, scipy.sparse as sp
@@ -21,6 +23,7 @@ from scipy.sparse.csgraph import connected_components
 BROWN_LUMA = 0.38     # hair-brown: darker than this ...
 BROWN_SAT = 0.45      # ... and more saturated (max - min) / max, with red over blue (skin in shadow stays below)
 GROW = 2              # texels: the slivers' soft edges go with them
+VIOLET = (0.35, 1.4, 0.75, 0.85)    # darker than this, blue over this x green and this x red: blue := this x green
 
 def raster(tri, ids, size):
     """Each triangle painted with its id + 1 (0: no triangle)."""
@@ -53,8 +56,11 @@ def main(src_npz, src_png, out_png):
         bad[sl][fix] = False
     iy, ix = nearest(valid); rest = ~covered | bad            # padding, and islands with nothing clean
     out[rest] = tex[iy[rest], ix[rest]]
+    lum, k_g, k_r, to = VIOLET; r, g, b = out[..., 0], out[..., 1], out[..., 2]
+    violet = (out @ np.array([0.30, 0.59, 0.11]) < lum) & (b > k_g * g) & (b > k_r * r)
+    out[..., 2] = np.where(violet, to * g, b)
     Image.fromarray(np.round(out * 255).astype(np.uint8)).save(out_png)
-    print("islands", piece.max() + 1, "texels replaced", replaced)
+    print("islands", piece.max() + 1, "texels replaced", replaced, "violet", int(violet.sum()))
 
 if __name__ == "__main__":
     main(*sys.argv[1:4])

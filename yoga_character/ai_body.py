@@ -64,6 +64,7 @@ BRA_PARTS = ("Bra", "BraBand", "StrapL", "StrapR")      # ours: hidden (shown as
                                                          # and stuck out through it)
 PONYTAIL_OFF = 0.115     # (our head's size) GLB hair behind its head, further than this from the head's centre: its ponytail
 HAIR_LUMA = 0.30         # GLB texture darker than this is hair
+HAIR_SHINE = dict(luma=(0.06, 0.15), roughness=0.72, specular=0.2)     # the GLB's hair: duller than its skin
 HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
 CLOSE_R = 0.12           # (our head's size) openings in the GLB this close to its head's centre, behind it, are closed
 DOME_RELAX = 60         # smoothing steps for the domes
@@ -172,6 +173,23 @@ def _clean_texture(ai, node):
         os.remove(tri); open(out + ".key", "w").write(key)
     im = bpy.data.images.load(out, check_existing=False); im.colorspace_settings.name = node.image.colorspace_settings.name
     node.image = im
+
+def _hair_shine(bs):
+    """The GLB's hair is a sculpted surface: with the skin's roughness and specular it shone grey, like a helmet.
+    Texels as dark as its hair (linear luminance from HAIR_SHINE["luma"][0], all hair, to [1], none) get a rougher,
+    weaker highlight."""
+    nt = bs.id_data; tex = bs.inputs["Base Color"].links[0].from_node; P = HAIR_SHINE
+    def node(kind, name, src, dst, lo, hi):
+        n = nt.nodes.get(name) or nt.nodes.new(kind); n.name = name; n.clamp = True
+        nt.links.new(src, n.inputs["Value"]); nt.links.new(n.outputs[0], dst)
+        n.inputs["To Min"].default_value, n.inputs["To Max"].default_value = lo, hi
+        return n
+    lu = nt.nodes.get("HairLuma") or nt.nodes.new("ShaderNodeRGBToBW"); lu.name = "HairLuma"; nt.links.new(tex.outputs["Color"], lu.inputs[0])
+    hm = nt.nodes.get("HairMask") or nt.nodes.new("ShaderNodeMapRange"); hm.name = "HairMask"; hm.clamp = True
+    nt.links.new(lu.outputs[0], hm.inputs["Value"]); hm.inputs["From Min"].default_value, hm.inputs["From Max"].default_value = P["luma"]
+    hm.inputs["To Min"].default_value, hm.inputs["To Max"].default_value = 1.0, 0.0
+    node("ShaderNodeMapRange", "HairRough", hm.outputs[0], bs.inputs["Roughness"], bs.inputs["Roughness"].default_value, P["roughness"])
+    node("ShaderNodeMapRange", "HairSpec", hm.outputs[0], bs.inputs["Specular IOR Level"], bs.inputs["Specular IOR Level"].default_value, P["specular"])
 
 def _head_frame(ai, rig, body):
     """The face transform (GLB -> ours) and, through it, the GLB's head centre and chin (world)."""
@@ -800,6 +818,7 @@ def attach(ai, hf):
     nt.links.new(at.outputs["Fac"], bs.inputs["Alpha"]); mat.blend_method = "HASHED"
     bs.inputs["Roughness"].default_value = 0.55
     _clean_texture(ai, bs.inputs["Base Color"].links[0].from_node)
+    _hair_shine(bs)
     nape = _tint_nape(am, rig, bs)
     sk = bpy.data.materials["Skin"]; snt = sk.node_tree; sb = next(n for n in snt.nodes if n.type == "BSDF_PRINCIPLED")
     if snt.nodes.get("AITone") is None and sb.inputs["Base Color"].links:
