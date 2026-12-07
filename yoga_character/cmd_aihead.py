@@ -3,6 +3,6 @@ import importlib, time, bpy, mhlib, mhpose, ai_face
 importlib.reload(ai_face)
 t0 = time.time()
 ai = ai_face.import_ai()
-print("align", ai_face.align(ai))
+print("align", ai_face.align_neck(ai))
 print("attach", ai_face.attach_head(ai))
 print("ok", round(time.time() - t0, 1), "s")

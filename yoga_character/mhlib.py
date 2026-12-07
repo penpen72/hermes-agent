@@ -765,6 +765,8 @@ def make_ponytail(rig, tie, direction):
     return style_ponytail()
 
 
+AI_HAIR_MARGIN = 0.008    # clearance from an AI head's hair surface (it is already the outside of the hair, not the scalp)
+
 def style_ponytail(seed=17):
     """(Re)lay the ponytail for the pose the character is in. Locks leave the tie along its direction, stay stiff
     for a few centimetres, then bend under gravity and rest on the head, neck and back; strands fill each lock and
@@ -783,6 +785,16 @@ def style_ponytail(seed=17):
     pb = rig.pose.bones["head"]; rest = rig.data.bones["head"]
     M = rig.matrix_world @ pb.matrix @ rest.matrix_local.inverted()             # rest space -> world, for things on the head
     tie = M @ Vector(rig["pony_tie"]); d0 = (M.to_3x3() @ Vector(rig["pony_dir"])).normalized(); tie = tie + d0 * 0.016
+    ai_kd = None; ai = bpy.data.objects.get("AIHead")           # a head from an AI model (ai_face.py): collide with it too
+    if ai is not None and not ai.hide_render:
+        from mathutils import kdtree
+        import numpy as np
+        n = len(ai.data.vertices); co = np.empty(n * 3); nr = np.empty(n * 3)
+        ai.data.vertices.foreach_get("co", co); ai.data.vertices.foreach_get("normal", nr)
+        Mh = np.array(M); co = co.reshape(-1, 3) @ Mh[:3, :3].T + Mh[:3, 3]; nr = nr.reshape(-1, 3) @ Mh[:3, :3].T
+        ai_kd = kdtree.KDTree(n)
+        for i in range(0, n, 3): ai_kd.insert(co[i], i)
+        ai_kd.balance(); ai_n = nr
     up_h = (M.to_3x3() @ Vector((0, 0, 1))).normalized(); d0 = (d0 + up_h * P["lift"]).normalized()      # leaves the tie rising a little
     g = Vector((0, 0, -1)); steps = 32
     def side_of(d):                                              # two unit vectors across the direction d
@@ -805,11 +817,14 @@ def style_ponytail(seed=17):
             d = (d + g * bend).normalized()
             if run > 0.75 * L: d = (d + back * P["flick"] * ((run / L - 0.75) / 0.25)).normalized()   # the ends turn out a little
             p = p + d * ds
-            hit = bvh.find_nearest(p)
+            hit = bvh.find_nearest(p); margin = P["margin"]
+            if ai_kd is not None:
+                c_, i_, d_ = ai_kd.find(p)
+                if hit[0] is None or d_ < hit[3]: hit = (c_, Vector(ai_n[i_]).normalized(), i_, d_); margin = AI_HAIR_MARGIN
             if hit[0] is not None:
                 away = p - hit[0]
-                if away.dot(hit[1]) < 0 or away.length < P["margin"]:           # inside the body or too close: slide along it
-                    p = hit[0] + hit[1] * P["margin"]; d = (d - hit[1] * min(0.0, d.dot(hit[1]))).normalized()
+                if away.dot(hit[1]) < 0 or away.length < margin:                # inside the body or too close: slide along it
+                    p = hit[0] + hit[1] * margin; d = (d - hit[1] * min(0.0, d.dot(hit[1]))).normalized()
             pts.append(p.copy()); dirs.append(d.copy())
         for k in range(steps + 1):
             u, v = side_of(dirs[k]); LP[j, k] = pts[k]; LD[j, k] = dirs[k]; LV[j, k] = v
