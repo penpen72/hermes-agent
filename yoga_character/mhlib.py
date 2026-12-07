@@ -785,15 +785,17 @@ def style_ponytail(seed=17):
     pb = rig.pose.bones["head"]; rest = rig.data.bones["head"]
     M = rig.matrix_world @ pb.matrix @ rest.matrix_local.inverted()             # rest space -> world, for things on the head
     tie = M @ Vector(rig["pony_tie"]); d0 = (M.to_3x3() @ Vector(rig["pony_dir"])).normalized(); tie = tie + d0 * 0.016
-    ai_kd = None; ai = bpy.data.objects.get("AIHead")           # a head from an AI model (ai_face.py): collide with it too
-    if ai is not None and not ai.hide_render:
+    ai_kd = None; ai = bpy.data.objects.get("AIBody")           # the AI model's head (ai_body.py): collide with it too
+    if ai is not None and not ai.hide_render and "headrigid" in ai.data.attributes:
         from mathutils import kdtree
         import numpy as np
-        n = len(ai.data.vertices); co = np.empty(n * 3); nr = np.empty(n * 3)
+        n = len(ai.data.vertices); co = np.empty(n * 3); nr = np.empty(n * 3); hr = np.empty(n)
         ai.data.vertices.foreach_get("co", co); ai.data.vertices.foreach_get("normal", nr)
+        ai.data.attributes["headrigid"].data.foreach_get("value", hr)
         Mh = np.array(M); co = co.reshape(-1, 3) @ Mh[:3, :3].T + Mh[:3, 3]; nr = nr.reshape(-1, 3) @ Mh[:3, :3].T
-        ai_kd = kdtree.KDTree(n)
-        for i in range(0, n, 3): ai_kd.insert(co[i], i)
+        ids = np.nonzero(hr > 0.5)[0][::3]                       # only what moves with the head bone (rest space -> M)
+        ai_kd = kdtree.KDTree(len(ids))
+        for i in ids: ai_kd.insert(co[i], int(i))
         ai_kd.balance(); ai_n = nr
     up_h = (M.to_3x3() @ Vector((0, 0, 1))).normalized(); d0 = (d0 + up_h * P["lift"]).normalized()      # leaves the tie rising a little
     g = Vector((0, 0, -1)); steps = 32
@@ -1338,6 +1340,16 @@ def loose_edges_before_subsurf():
 
 def hide_under_clothes(body, shell_names, near=0.012, edge_margin=0.03):
     """Game-style: body faces fully covered by clothing are masked, so skin can never poke through."""
+    hidden = _mask_without_loose_edges(body, covered_by(body, shell_names, near, edge_margin))
+    g = body.vertex_groups.get("covered") or body.vertex_groups.new(name="covered")
+    g.add(hidden, 1.0, "REPLACE")
+    mk = body.modifiers.new("HideCovered", "MASK"); mk.vertex_group = "covered"; mk.invert_vertex_group = True
+    body.modifiers.move(body.modifiers.find("HideCovered"), 1)          # after the armature, before subdivision
+    print("hidden body verts", len(hidden), "of", len(body.data.vertices))
+
+
+def covered_by(body, shell_names, near=0.012, edge_margin=0.03):
+    """Body vertices within `near` of a clothing shell and further than `edge_margin` from the shell's edges."""
     from mathutils.bvhtree import BVHTree
     from mathutils import kdtree
     trees, edges = [], []
@@ -1354,12 +1366,7 @@ def hide_under_clothes(body, shell_names, near=0.012, edge_margin=0.03):
     for v in body.data.vertices:
         d = min((t.find_nearest(v.co)[3] or 1.0) for t in trees)
         if d < near and kd.find(v.co)[2] > edge_margin: hidden.append(v.index)
-    hidden = _mask_without_loose_edges(body, hidden)
-    g = body.vertex_groups.get("covered") or body.vertex_groups.new(name="covered")
-    g.add(hidden, 1.0, "REPLACE")
-    mk = body.modifiers.new("HideCovered", "MASK"); mk.vertex_group = "covered"; mk.invert_vertex_group = True
-    body.modifiers.move(body.modifiers.find("HideCovered"), 1)          # after the armature, before subdivision
-    print("hidden body verts", len(hidden), "of", len(body.data.vertices))
+    return hidden
 
 
 def add_corrective_smooth(names, iterations=8, factor=0.5):
