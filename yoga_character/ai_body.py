@@ -57,7 +57,6 @@ NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), rad
                      # above the surface at the root and at the tie; roots are 1 + nape times as dense under the
                      # occiput; wander = sideways amplitude
 BRA_LIFT = 0.0015    # the GLB's bra stands this far off our skin
-EDGE_FADE = 0.01     # the GLB's skin left along the bra's outer edges (its triangles carry the edge) fades to this
 STRAY_OFF = 0.0065   # half-faded GLB vertices further than this off our pressed skin are faded out
 CONFORM_REACH = 0.04 # under the opaque GLB, our surface within this distance is pressed in ...
 CONFORM_DEPTH = 0.004    # ... to this far below it
@@ -484,10 +483,9 @@ def bind(ai, axes, hf):
     am = ai.data; fade = fade * _midriff_fade(R, bra, am); _set_attr(am, "aifade", fade)
     am.vertices.foreach_set("co", R.ravel()); am.update()
     opened = _open_armholes(am, rig); fade = _get_attr(am, "aifade")    # before the sides go: they would count as the hole
-    lat, edge = _lateral_skin(am, G, bra, fade)
-    fade = np.where(lat, 0.0, np.where(edge, np.minimum(fade, EDGE_FADE), fade)); _set_attr(am, "aifade", fade)
+    lat = _lateral_skin(am, G, bra, fade); fade = np.where(lat, 0.0, fade); _set_attr(am, "aifade", fade)
     top, tw = _onto_ours(R, fade, top, tw, names, rig, body)     # every fade above laid onto our surface (the armholes'
-    am.vertices.foreach_set("co", R.ravel()); am.update()        # and the bra's outer edges too)
+    am.vertices.foreach_set("co", R.ravel()); am.update()        # too)
     ai.parent = rig; ai.matrix_parent_inverse = Matrix.Identity(4); ai.matrix_world = rig.matrix_world.copy()
     for g in list(ai.vertex_groups): ai.vertex_groups.remove(g)
     q = np.round(tw * WEIGHT_STEPS) / WEIGHT_STEPS
@@ -523,9 +521,10 @@ def _lateral_skin(me, G, bra, fade):
     """The GLB's skin that its bra (straps, cups, band) cuts off from its head and has begun to fade: over the
     shoulders beside the straps, front and back, under the arms, and below the band. Our skin takes it over whole, the
     seam under the bra's edge. (Faded by the arm's share of its weights instead, the shoulders went patchy: islands of
-    the GLB's pinker skin on ours.) Returned apart (second): the ring of it next to the bra, whose triangles carry the
-    bra's edge; it stays but fades (EDGE_FADE): opaque, its ragged outline lay 4 mm over our skin along the straps'
-    outer edges and the band's hem. G: the GLB's own positions, to weld its texture seams."""
+    the GLB's pinker skin on ours.) The ring of skin next to the bra stays, opaque and where it is: its triangles carry
+    the bra's edge. (Faded, they went half transparent: pale blotches along the straps and notches in the hem. Laid
+    onto our skin, they dropped 4 mm beside the bra and stood on edge: frayed straps and horns over the shoulders.)
+    G: the GLB's own positions, to weld its texture seams."""
     n = len(G); _, first, inv = np.unique(np.round(G / 2e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True)
     ed = np.empty(len(me.edges) * 2, np.int64); me.edges.foreach_get("vertices", ed); a, b = ed[0::2], ed[1::2]
     skin = bra <= 0.3; both = skin[a] & skin[b]
@@ -533,8 +532,7 @@ def _lateral_skin(me, G, bra, fade):
     head = lab[np.argmax(np.where(skin, G[:, 2], -np.inf))]
     started = np.zeros(n, bool); started[lab[skin & (fade < 0.5)]] = True
     ring = np.zeros(n, bool); ring[a[~skin[b]]] = True; ring[b[~skin[a]]] = True
-    cut = skin & started[lab] & (lab != head)
-    return cut & ~ring, cut & ring
+    return skin & started[lab] & (lab != head) & ~ring
 
 def _onto_ours(R, fade, top, tw, names, rig, body):
     """Where the GLB fades out, lay it onto our surface (rest pose) and give it our surface's weights, both in step with
