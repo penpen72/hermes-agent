@@ -236,7 +236,8 @@ def _close_head(am, hc, reach):
     mesh along texture seams, and those come in pairs)."""
     rgb = _vertex_rgb(am); hc = np.array(hc)
     bm = bmesh.new(); bm.from_mesh(am); uvl = bm.loops.layers.uv.active
-    adj, rim, comps = _rims(bm)
+    dl = bm.verts.layers.float.get("dome") or bm.verts.layers.float.new("dome")   # (the nape's hair grows from it; a
+    adj, rim, comps = _rims(bm)                                         # new layer drops the BMVerts held before it)
     near = [v for v in bm.verts if np.linalg.norm(np.array(v.co) - hc) < reach and v.link_loops]
     hair = [v for v in near if rgb[v.index] @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA]
     med = np.median([rgb[v.index] for v in hair], 0); hairs = set(hair)
@@ -244,7 +245,6 @@ def _close_head(am, hc, reach):
             key=lambda f: sum(np.linalg.norm(rgb[w.index] - med) for w in f.verts))            # a texel at an island's
     uv = tuple(sum((lp[uvl].uv for lp in f.loops), Vector((0, 0))) / 3)                  # edge may be another's colour
     fade, bra = bm.verts.layers.float.get("aifade"), bm.verts.layers.float.get("isbra")
-    dl = bm.verts.layers.float.get("dome") or bm.verts.layers.float.new("dome")      # (the nape's hair grows from it)
     closed = 0
     for comp in comps:
         P = np.array([tuple(rim[k].co) for k in comp]); c = P.mean(0)
