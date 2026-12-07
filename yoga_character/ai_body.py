@@ -58,6 +58,8 @@ NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), rad
                      # occiput; wander = sideways amplitude
 BRA_LIFT = 0.0015    # the GLB's bra stands this far off our skin
 STRAY_OFF = 0.0065   # half-faded GLB vertices further than this off our pressed skin are faded out
+BRA_TEXEL = (-0.02, 0.01)   # texel blue minus green (linear): skin below, the bra's pink above (bra edge zone alpha)
+EDGE_DEPTH = 0.0015  # our skin under the bra edge's cut-out triangles: this far under them (it shows through them)
 CONFORM_REACH = 0.04 # under the opaque GLB, our surface within this distance is pressed in ...
 CONFORM_DEPTH = 0.004    # ... to this far below it
 HEAD_PARTS = ("Eyes", "Eyelashes", "Lashes", "BrowHairs", "Teeth", "Tongue", "MouthInner", "Hair", "ScalpHair", "Bangs",
@@ -483,7 +485,8 @@ def bind(ai, axes, hf):
     am = ai.data; fade = fade * _midriff_fade(R, bra, am); _set_attr(am, "aifade", fade)
     am.vertices.foreach_set("co", R.ravel()); am.update()
     opened = _open_armholes(am, rig); fade = _get_attr(am, "aifade")    # before the sides go: they would count as the hole
-    lat = _lateral_skin(am, G, bra, fade); fade = np.where(lat, 0.0, fade); _set_attr(am, "aifade", fade)
+    lat, ring = _lateral_skin(am, G, bra, fade); fade = np.where(lat, 0.0, fade); _set_attr(am, "aifade", fade)
+    _set_attr(am, "bracut", _bra_edge_zone(am, ring, bra))
     top, tw = _onto_ours(R, fade, top, tw, names, rig, body)     # every fade above laid onto our surface (the armholes'
     am.vertices.foreach_set("co", R.ravel()); am.update()        # too)
     ai.parent = rig; ai.matrix_parent_inverse = Matrix.Identity(4); ai.matrix_world = rig.matrix_world.copy()
@@ -521,10 +524,11 @@ def _lateral_skin(me, G, bra, fade):
     """The GLB's skin that its bra (straps, cups, band) cuts off from its head and has begun to fade: over the
     shoulders beside the straps, front and back, under the arms, and below the band. Our skin takes it over whole, the
     seam under the bra's edge. (Faded by the arm's share of its weights instead, the shoulders went patchy: islands of
-    the GLB's pinker skin on ours.) The ring of skin next to the bra stays, opaque and where it is: its triangles carry
-    the bra's edge. (Faded, they went half transparent: pale blotches along the straps and notches in the hem. Laid
-    onto our skin, they dropped 4 mm beside the bra and stood on edge: frayed straps and horns over the shoulders.)
-    G: the GLB's own positions, to weld its texture seams."""
+    the GLB's pinker skin on ours.) Returned apart (second): the ring of that skin next to the bra. It stays, opaque
+    and where it is: its triangles carry the bra's edge, cut out of their texture by _bra_edge_zone. (Faded, they went
+    half transparent: pale blotches along the straps and notches in the hem. Laid onto our skin, they dropped 4 mm
+    beside the bra and stood on edge: frayed straps and horns over the shoulders.) G: the GLB's own positions, to weld
+    its texture seams."""
     n = len(G); _, first, inv = np.unique(np.round(G / 2e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True)
     ed = np.empty(len(me.edges) * 2, np.int64); me.edges.foreach_get("vertices", ed); a, b = ed[0::2], ed[1::2]
     skin = bra <= 0.3; both = skin[a] & skin[b]
@@ -532,7 +536,16 @@ def _lateral_skin(me, G, bra, fade):
     head = lab[np.argmax(np.where(skin, G[:, 2], -np.inf))]
     started = np.zeros(n, bool); started[lab[skin & (fade < 0.5)]] = True
     ring = np.zeros(n, bool); ring[a[~skin[b]]] = True; ring[b[~skin[a]]] = True
-    return skin & started[lab] & (lab != head) & ~ring
+    cut = skin & started[lab] & (lab != head)
+    return cut & ~ring, cut & ring
+
+def _bra_edge_zone(me, ring, bra):
+    """1 on the ring of skin left along the bra's edges (_lateral_skin) and on the bra's vertices next to it: there the
+    material makes skin-coloured texels transparent (BRA_TEXEL), so the edge is the texture's own clean curve, not the
+    outline of the triangles that carry it (1-2 cm, ragged). Point attribute 'bracut'."""
+    ed = np.empty(len(me.edges) * 2, np.int64); me.edges.foreach_get("vertices", ed); a, b = ed[0::2], ed[1::2]
+    zone = ring.copy(); on = bra > 0.3; zone[a[ring[b] & on[a]]] = True; zone[b[ring[a] & on[b]]] = True
+    return zone.astype(np.float32)
 
 def _onto_ours(R, fade, top, tw, names, rig, body):
     """Where the GLB fades out, lay it onto our surface (rest pose) and give it our surface's weights, both in step with
@@ -570,13 +583,14 @@ def _midriff_fade(R, bra, me):
     on = bra > 0.5; ring = on.copy(); ring[a[on[b]]] = True; ring[b[on[a]]] = True
     return np.where(ring, 1.0, f)
 
-def _conform(ob, tree, face_fade, to_rig, skip, rings=2):
+def _conform(ob, tree, face_fade, to_rig, skip, rings=2, shallow=None):
     """Wherever the GLB shows over `ob` (rest pose), press `ob` in to CONFORM_DEPTH under the GLB's surface. Above it,
     our skin cut the GLB along a hard line (and next to our mask's hole its subsurface scattering paled it); below
     it, the GLB's fade blends into it. Where the GLB is half faded, `ob` is pressed in only as far as its surface
     (with the full depth there, the faded GLB floated 4 mm over our shoulder blades, a ridge with a shadow line). An
-    outward Solidify counts into the depth. The change tapers off over `rings` rings of edges outside; shape keys move
-    along."""
+    outward Solidify counts into the depth. Under `shallow` faces (the bra edge's cut-out triangles, where ours shows
+    through) only EDGE_DEPTH: with the full depth, a groove along the bra's edges. The change tapers off over `rings`
+    rings of edges outside; shape keys move along."""
     M = to_rig @ ob.matrix_world; R3 = M.to_3x3(); back = M.inverted().to_3x3(); me = ob.data; nv = len(me.vertices)
     amt = np.zeros(nv); nrm = np.zeros((nv, 3)); has = np.zeros(nv, bool)
     depth = CONFORM_DEPTH + sum(m.thickness * (1 + m.offset) / 2 for m in ob.modifiers if m.type == "SOLIDIFY")
@@ -585,8 +599,8 @@ def _conform(ob, tree, face_fade, to_rig, skip, rings=2):
         p = M @ v.co; n = (R3 @ v.normal).normalized(); nrm[v.index] = tuple(back @ n)
         h = tree.ray_cast(p + n * CONFORM_REACH, -n, 2 * CONFORM_REACH)       # the GLB's outer surface over p
         if h[0] is None or h[1].dot(n) <= 0: continue
-        ff = face_fade[h[2]]
-        amt[v.index] = max(0.0, (p - h[0]).dot(n) + depth * float(_smooth((ff - 0.5) / 0.45))) * float(_smooth((ff - 0.02) / 0.1))
+        ff = face_fade[h[2]]; dp = EDGE_DEPTH if shallow is not None and shallow[h[2]] else depth
+        amt[v.index] = max(0.0, (p - h[0]).dot(n) + dp * float(_smooth((ff - 0.5) / 0.45))) * float(_smooth((ff - 0.02) / 0.1))
         has[v.index] = True
     ed = np.empty(len(me.edges) * 2, np.int64); me.edges.foreach_get("vertices", ed); a, b = ed[0::2], ed[1::2]
     deg = np.maximum(np.bincount(np.r_[a, b], minlength=nv), 1); need = amt.copy()
@@ -883,6 +897,24 @@ def _mask(ob, group, hidden):
         if sub is not None: ob.modifiers.move(len(ob.modifiers) - 1, sub)                    # (it needs every vertex)
     return len(hid)
 
+def _bra_cut_alpha(nt, fade):
+    """fade x (1 - bracut x skin-coloured texel): the bra's edges cut out of the texture (_bra_edge_zone)."""
+    tex = next(n for n in nt.nodes if n.type == "TEX_IMAGE")
+    def node(kind, name, **kw):
+        n = nt.nodes.get(name) or nt.nodes.new(kind); n.name = name
+        for k, v in kw.items(): setattr(n, k, v)
+        return n
+    sep = node("ShaderNodeSeparateColor", "BraCutRGB"); nt.links.new(tex.outputs["Color"], sep.inputs[0])
+    d = node("ShaderNodeMath", "BraCutBG", operation="SUBTRACT"); nt.links.new(sep.outputs[2], d.inputs[0]); nt.links.new(sep.outputs[1], d.inputs[1])
+    sk = node("ShaderNodeMapRange", "BraCutSkin", clamp=True); nt.links.new(d.outputs[0], sk.inputs["Value"])
+    sk.inputs["From Min"].default_value, sk.inputs["From Max"].default_value = BRA_TEXEL
+    sk.inputs["To Min"].default_value, sk.inputs["To Max"].default_value = 1.0, 0.0
+    zone = node("ShaderNodeAttribute", "BraCutAttr", attribute_name="bracut")
+    cut = node("ShaderNodeMath", "BraCut", operation="MULTIPLY"); nt.links.new(sk.outputs[0], cut.inputs[0]); nt.links.new(zone.outputs["Fac"], cut.inputs[1])
+    keep = node("ShaderNodeMath", "BraKeep", operation="SUBTRACT"); keep.inputs[0].default_value = 1.0; nt.links.new(cut.outputs[0], keep.inputs[1])
+    out = node("ShaderNodeMath", "BraCutAlpha", operation="MULTIPLY"); nt.links.new(fade, out.inputs[0]); nt.links.new(keep.outputs[0], out.inputs[1])
+    return out.outputs[0]
+
 def attach(ai, hf):
     """Seam fades as alpha, mask what the GLB covers, hide our head and bra, tone our skin, tie our ponytail on."""
     import mhlib, mhpose
@@ -891,7 +923,7 @@ def attach(ai, hf):
     mhpose.SMILE_ON = False; mhpose.reset(); bpy.context.view_layer.update()
     mat = am.materials[0]; nt = mat.node_tree; bs = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
     at = nt.nodes.get("AIFade") or nt.nodes.new("ShaderNodeAttribute"); at.name = "AIFade"; at.attribute_name = "aifade"
-    nt.links.new(at.outputs["Fac"], bs.inputs["Alpha"]); mat.blend_method = "HASHED"
+    nt.links.new(_bra_cut_alpha(nt, at.outputs["Fac"]), bs.inputs["Alpha"]); mat.blend_method = "HASHED"
     bs.inputs["Roughness"].default_value = 0.55
     _clean_texture(ai, bs.inputs["Base Color"].links[0].from_node)
     _hair_shine(bs)
@@ -911,6 +943,8 @@ def attach(ai, hf):
     vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi)
     ls = np.empty(len(am.polygons), np.int64); am.polygons.foreach_get("loop_start", ls)
     face_fade = np.minimum.reduceat(fade[vi], ls)
+    ring = (_get_attr(am, "bracut") > 0.5) & (_get_attr(am, "isbra") <= 0.3)     # skin cut from the bra's edge's triangles:
+    edge_face = np.maximum.reduceat(ring[vi].astype(np.int8), ls) > 0; face_cover = np.where(edge_face, 0.0, face_fade)
     bm = bmesh.new(); bm.from_mesh(am); tree = BVHTree.FromBMesh(bm); bm.free()
     hc = to_rig @ Vector(hf["head_c"])
     bangs = _tint_bangs(am, hc, mhlib.eye_level(body)[0], tree, bs)
@@ -919,17 +953,17 @@ def attach(ai, hf):
         hid = np.zeros(len(ob.data.vertices), bool)
         for v in ob.data.vertices:
             n = (R3 @ v.normal).normalized(); h = tree.ray_cast(M @ v.co - n * COVER_NEAR, n, 2 * COVER_NEAR)
-            hid[v.index] = h[0] is not None and face_fade[h[2]] > 0.99
+            hid[v.index] = h[0] is not None and face_cover[h[2]] > 0.99
         return np.nonzero(_shrink(ob.data, hid, COVER_RINGS))[0].tolist()
     B = rig.data.bones; z_sh = (rig.matrix_world @ ((B["upperarm01.L"].head_local + B["upperarm01.R"].head_local) / 2)).z
     Pb = _co(body)
     above = Pb[:, 2] > z_sh + 0.022 + 0.9 * np.maximum(0.0, np.abs(Pb[:, 0]) - 0.032)                  # our neck and head,
     Pr = Pb @ np.array(to_rig)[:3, :3].T + np.array(to_rig)[:3, 3]          # where the GLB's surface nearest them is
-    for i in np.nonzero(above)[0]: above[i] = face_fade[tree.find_nearest(Vector(Pr[i]))[2]] > 0.99   # opaque: beside
+    for i in np.nonzero(above)[0]: above[i] = face_cover[tree.find_nearest(Vector(Pr[i]))[2]] > 0.99  # opaque: beside
     above = _shrink(body.data, above, COVER_RINGS)          # the straps its skin is gone, and our shoulders showed a hole
     lg = bpy.data.objects.get("Leggings")
-    info = {"nape_tinted": nape, "bangs_tinted": bangs, "bra_lifted": lifted, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above)}}
-    if lg is not None: info["conformed"]["Leggings"] = _conform(lg, tree, face_fade, to_rig, np.zeros(len(lg.data.vertices), bool))
+    info = {"nape_tinted": nape, "bangs_tinted": bangs, "bra_lifted": lifted, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above, shallow=edge_face)}}
+    if lg is not None: info["conformed"]["Leggings"] = _conform(lg, tree, face_fade, to_rig, np.zeros(len(lg.data.vertices), bool), shallow=edge_face)
     hidden = set(covered(body)) | set(np.nonzero(above)[0].tolist()) | set(mhlib.covered_by(body, ["Leggings"]))
     info["body_masked"] = _mask(body, "covered", sorted(hidden))
     info["strays"] = _fade_strays(am, body, to_rig, B["neck01"].head_local.z, (to_rig @ Vector((0, 0, z_sh))).z)
