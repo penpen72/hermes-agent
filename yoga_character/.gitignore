@@ -45,3 +45,7 @@ crop_*.png
 /hands_check.png
 /palm_check.png
 /glb_*.png
+/ai_ref/
+/ai_lm_*.png
+/ai_lm_*.json
+/ai_*.png
