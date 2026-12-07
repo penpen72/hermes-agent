@@ -56,6 +56,7 @@ NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), rad
                  nape=3.0, wander=0.0015, seed=7)    # hair over the back of the head into the tie: lift = height
                      # above the surface at the root and at the tie; roots are 1 + nape times as dense under the
                      # occiput; wander = sideways amplitude
+BRA_LIFT = 0.0015    # the GLB's bra stands this far off our skin
 CONFORM_REACH = 0.04 # under the opaque GLB, our surface within this distance is pressed in ...
 CONFORM_DEPTH = 0.004    # ... to this far below it
 HEAD_PARTS = ("Eyes", "Eyelashes", "Lashes", "BrowHairs", "Teeth", "Tongue", "MouthInner", "Hair", "ScalpHair", "Bangs",
@@ -820,6 +821,21 @@ def _bra_panels(body, am, rig, skin):
     nt.nodes["BraPanelColor"].inputs[7].default_value = (*lin, 1)
     return out
 
+def _lift_bra(am, body, to_rig):
+    """The GLB's bra stands BRA_LIFT off our skin (rest pose, along our surface's normal; by how surely it is bra), as
+    fabric does. Its narrow straps lay on the skin: over the shoulders only a vertex or two of ours fit under one, and
+    our subdivided surface rose from them to the free ones beside it through the strap's outer edge (skin-coloured
+    patches and flaps on the strap's top)."""
+    from mathutils.bvhtree import BVHTree
+    w = _smooth((_get_attr(am, "isbra") - 0.3) / 0.4); idx = np.nonzero(w > 0.01)[0]
+    co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    bm = bmesh.new(); bm.from_mesh(body.data); bm.transform(to_rig @ body.matrix_world); tree = BVHTree.FromBMesh(bm); bm.free()
+    for i in idx:
+        q, n, _, _ = tree.find_nearest(Vector(co[i]))
+        if q is not None: co[i] += np.array(n) * BRA_LIFT * w[i]
+    am.vertices.foreach_set("co", co.ravel()); am.update()
+    return len(idx)
+
 def _shrink(me, mask, rings):
     """`mask` less its outer `rings` rings of vertices (a Mask modifier drops every face with a masked vertex)."""
     ed = np.empty(len(me.edges) * 2, np.int64); me.edges.foreach_get("vertices", ed); ed = ed.reshape(-1, 2); mask = mask.copy()
@@ -864,12 +880,13 @@ def attach(ai, hf):
     # what the opaque GLB covers (rest pose: both in the rig's rest space): along each of our vertices' normals, the
     # GLB's surface within COVER_NEAR is opaque. (Testing for nearby opaque GLB vertices instead hid our shoulder next
     # to the GLB's bra strap, where the GLB's own skin had faded out and been deleted: a hole showing its inside.)
+    to_rig = rig.matrix_world.inverted(); lifted = _lift_bra(am, body, to_rig)
     fade = _get_attr(am, "aifade")
     vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi)
     ls = np.empty(len(am.polygons), np.int64); am.polygons.foreach_get("loop_start", ls)
     face_fade = np.minimum.reduceat(fade[vi], ls)
     bm = bmesh.new(); bm.from_mesh(am); tree = BVHTree.FromBMesh(bm); bm.free()
-    to_rig = rig.matrix_world.inverted(); hc = to_rig @ Vector(hf["head_c"])
+    hc = to_rig @ Vector(hf["head_c"])
     bangs = _tint_bangs(am, hc, mhlib.eye_level(body)[0], tree, bs)
     def covered(ob):           # shrunk by COVER_RINGS: our faces are ~1 cm, and masking one at the GLB's edge cut a
         M = to_rig @ ob.matrix_world; R3 = M.to_3x3()                  # jagged hole that showed the GLB's inside
@@ -885,7 +902,7 @@ def attach(ai, hf):
     for i in np.nonzero(above)[0]: above[i] = face_fade[tree.find_nearest(Vector(Pr[i]))[2]] > 0.99   # opaque: beside
     above = _shrink(body.data, above, COVER_RINGS)          # the straps its skin is gone, and our shoulders showed a hole
     lg = bpy.data.objects.get("Leggings")
-    info = {"nape_tinted": nape, "bangs_tinted": bangs, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above)}}
+    info = {"nape_tinted": nape, "bangs_tinted": bangs, "bra_lifted": lifted, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above)}}
     if lg is not None: info["conformed"]["Leggings"] = _conform(lg, tree, face_fade, to_rig, np.zeros(len(lg.data.vertices), bool))
     hidden = set(covered(body)) | set(np.nonzero(above)[0].tolist()) | set(mhlib.covered_by(body, ["Leggings"]))
     info["body_masked"] = _mask(body, "covered", sorted(hidden))
