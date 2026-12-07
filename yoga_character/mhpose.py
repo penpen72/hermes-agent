@@ -386,6 +386,7 @@ def warrior2():
     ik("arm.R", (shR.x - 0.62, shR.y, shR.z + 0.01), (shR.x - 0.25, shR.y + 0.3, shR.z - 0.1))
     aim_hand("L", (shL.x + 0.9, shL.y, shL.z), (0, 0, -1)); aim_hand("R", (shR.x - 0.9, shR.y, shR.z), (0, 0, -1))   # palms down
     relax_hands(WARRIOR2_FINGERS, 0.0)     # long, slightly parted fingers (the rest pose's read as mittens at the arm's end)
+    for s_ in ("L", "R"): level_thumb(s_)  # palms down: the rest pose's thumb hung 45 degrees under the hand (a crab's claw)
     twist("neck01", (0, 0, 1), 35); twist("head", (0, 0, 1), 30)   # gaze over the front (left) hand
     ground()
 
@@ -426,8 +427,17 @@ DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, finge
 # neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
 # 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (< 0 straightens)
 
-TRIANGLE = dict(head=(0.985, -0.1, 0.12), hand_up=0.22, look=-38.0)   # head bone direction; wrist above the ankle (m);
-WARRIOR2_FINGERS = -0.15                                              # head turn toward the top hand (deg)
+TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0)
+# head: the head bone's direction; shin: how far up the shin (ankle 0, knee 1) the lower hand may rest, the arms in one
+# line where they can be; palm: the hand bone this far in front of the shin's surface; look: head turn toward the top
+# hand (deg)
+WARRIOR2_FINGERS = -0.15
+
+def _front_y(x, z):
+    """y of the first visible surface hit from the front (-y) at (x, z)."""
+    bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()
+    hit, loc, *_ = bpy.context.scene.ray_cast(dg, Vector((x, -2.0, z)), Vector((0, 1, 0)))
+    return loc.y if hit else None
 
 def triangle():
     reset()
@@ -440,11 +450,13 @@ def triangle():
     ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
     ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", (0.2, -1.0))
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
-    lo = Vector((aL.x - 0.02, -0.075, aL.z + TRIANGLE["hand_up"]))              # the lower hand on the front of the shin
-    ik("arm.L", lo, (shL.x, shL.y + 0.4, shL.z))
+    kn = wpos("lowerleg01.L"); an = wpos("foot.L"); lo_t, hi_t = TRIANGLE["shin"]      # the lower hand rests on the front
+    t = min(max((shL.x - an.x) / (kn.x - an.x), lo_t), hi_t); c = an + (kn - an) * t    # of the shin, under the shoulder
+    fy = _front_y(c.x, c.z); lo = Vector((c.x, (fy if fy is not None else c.y - 0.05) - TRIANGLE["palm"], c.z))   # (it hung
+    ik("arm.L", lo, (shL.x, shL.y + 0.4, shL.z))                                                     # in the air beside it)
     ik("arm.R", (shR.x, shR.y - 0.02, shR.z + 0.50), (shR.x, shR.y + 0.4, shR.z + 0.2))
     aim_hand("R", (shR.x, shR.y - 0.02, shR.z + 0.8), (0, -1, 0))                # top hand: palm faces forward, like the chest
-    aim_hand("L", lo + Vector((0.01, 0.0, -0.2)), (0, 1, 0))                   # fingers down the shin, the palm on it
+    aim_hand("L", lo + (an - kn).normalized() * 0.2, (0, 1, 0))                # fingers down the shin, the palm on it
     relax_hands(0.0, 0.0)
     for f in range(2, 6):                         # the lower hand's fingers curl round the shin
         for j, deg in ((1, 10), (2, 25), (3, 15)):
