@@ -753,9 +753,12 @@ def scalp_cap(body, rig, cap):
 
 
 HAIR_STYLE = "ponytail"    # "ponytail" (high, wavy, as in the second reference sheet) or "bun"
-PONYTAIL = dict(elev_deg=30.0, length=0.42, locks=48, strands=20000, spread=0.38, stiff=0.045, margin=0.030, girth=0.030,
-                wave=0.010, wavelength=0.11, radius=0.000042, lift=-0.30, flick=0.05)
-# spread / lift / stiff decide the silhouette: with spread 0.48, lift 0.45 and stiff 0.10 the tail stood up like a fountain
+PONYTAIL = dict(elev_deg=30.0, length=0.38, locks=90, strands=48000, spread=0.14, stiff=0.09, margin=0.030, girth=0.020,
+                wave=0.010, wavelength=0.11, radius=0.00007, lift=-0.10, flick=0.05, lock=(0.004, 0.009), keep=0.75)
+# spread / lift / stiff decide the silhouette: with spread 0.48, lift 0.45 and stiff 0.10 the tail stood up like a fountain;
+# with spread 0.38 and girth 0.030 it read from behind as a wide veil over the head, not a tail. lock: a lock's width at
+# the tie and its widest; keep: the shortest strand's share of its lock. Strands are about twice real hair's radius: at
+# real thickness and this count the tail rendered as a grey haze
 
 def make_ponytail(rig, tie, direction):
     """Hair tie plus the tail. The tail is laid out by style_ponytail() for the pose the character is in."""
@@ -802,7 +805,9 @@ def style_ponytail(seed=17):
         ai.data.attributes["headrigid"].data.foreach_get("value", hr)
         Mh = np.array(M); co = co.reshape(-1, 3) @ Mh[:3, :3].T + Mh[:3, 3]; nr = nr.reshape(-1, 3) @ Mh[:3, :3].T
         ids = np.nonzero(hr > 0.5)[0][::3]                       # only what moves with the head bone (rest space -> M)
-        ai_kd = kdtree.KDTree(len(ids))
+        hc = (np.array(rig.matrix_world @ pb.head) + np.array(rig.matrix_world @ pb.tail)) / 2
+        nr *= np.where(((co - hc) * nr).sum(1) < 0, -1.0, 1.0)[:, None]     # a third of its faces face inward: away
+        ai_kd = kdtree.KDTree(len(ids))                          # from the head, or the tail was pulled onto it
         for i in ids: ai_kd.insert(co[i], int(i))
         ai_kd.balance(); ai_n = nr
     up_h = (M.to_3x3() @ Vector((0, 0, 1))).normalized(); d0 = (d0 + up_h * P["lift"]).normalized()      # leaves the tie rising a little
@@ -844,13 +849,13 @@ def style_ponytail(seed=17):
         place[j] = (math.cos(a) * r, math.sin(a) * r)             # where this lock sits in the tail (unit disc)
     # strands: each belongs to a lock, sits somewhere in its cross-section and shares its wave (vectorised)
     rs = np.random.default_rng(seed); N = P["strands"]; n_pts = 22
-    lk = rs.integers(0, K, N); ang = rs.uniform(0, 2 * np.pi, N); rr = np.sqrt(rs.uniform(0, 1, N)); keep = rs.uniform(0.55, 1.0, N)
+    lk = rs.integers(0, K, N); ang = rs.uniform(0, 2 * np.pi, N); rr = np.sqrt(rs.uniform(0, 1, N)); keep = rs.uniform(P["keep"], 1.0, N)
     Ls, ph, amp, wl = (meta[lk, c] for c in range(4)); ph2 = ph + rs.normal(0, 0.2, N)
     R3 = np.array(rig.matrix_world.inverted())[:3]; out = np.zeros((N, n_pts, 3)); radii = np.zeros((N, n_pts))
     for k in range(n_pts):
         s_ = keep * k / (n_pts - 1); f = s_ * steps; i = np.minimum(f.astype(int), steps - 1); fr = (f - i)[:, None]
         c = LP[lk, i] * (1 - fr) + LP[lk, i + 1] * fr; wdir = LU[lk, i]; v = LV[lk, i]; u = np.cross(v, LD[lk, i])
-        width = 0.004 + 0.014 * np.sin(np.pi * np.minimum(1.0, s_ * 1.6) ** 0.7) * (1 - 0.5 * s_)     # lock: thin at the tie, full, thin tip
+        width = P["lock"][0] + P["lock"][1] * np.sin(np.pi * np.minimum(1.0, s_ * 1.6) ** 0.7) * (1 - 0.5 * s_)     # lock: thin at the tie, full, thin tip
         w = amp * np.minimum(1.0, s_ * 3.0) * np.sin(2 * np.pi * s_ * Ls / wl + ph2)
         gs = np.minimum(1.0, s_ / 0.38); girth = P["girth"] * gs * gs * (3 - 2 * gs) * (1 - 0.55 * np.maximum(0.0, s_ - 0.45) / 0.55)   # gathered at the tie, full, tapering
         q = (c + (u * place[lk, 0][:, None] + v * place[lk, 1][:, None]) * girth[:, None]
