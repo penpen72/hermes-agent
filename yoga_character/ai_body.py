@@ -49,8 +49,12 @@ ARMHOLE_OPEN = 0.015 # the bra's armholes, cut where the GLB's arms were fused o
 ARMHOLE_EDGE = 0.003 # teeth of the cut narrower than twice this go, and the edge fades over this width
 PANEL_DROP = 0.02    # under the armholes our skin is painted as the bra up to this far under the armpit's crease ...
 PANEL_EDGE = 0.003   # ... the paint's edge this soft
-NAPE_BAND = 0.045    # the GLB's skin this far under its hairline at the back of the neck takes the neck's colour: it
-                     # carried a grey band (the cut ponytail's shadow) and dark specks
+NAPE_TOP = 0.003     # under the GLB's hairline at the back of the neck from this far down, texels darker than the neck
+NAPE_DARK = (0.95, 0.65)    # take its colour: from none at this share of its luminance to all at this one (the
+                            # cut ponytail's shadow was a grey band there, and its texture carried dark specks)
+NAPE_HAIR = dict(strands=9000, points=16, step=0.004, lift=(0.0005, 0.004), radius=0.000038, width=0.045,
+                 wander=0.0015, seed=7)    # hair over the back of the head into the tie: lift = height above the
+                                           # surface at the root and at the tie, wander = sideways amplitude
 CONFORM_REACH = 0.04 # under the opaque GLB, our surface within this distance is pressed in ...
 CONFORM_DEPTH = 0.004    # ... to this far below it
 HEAD_PARTS = ("Eyes", "Eyelashes", "Lashes", "BrowHairs", "Teeth", "Tongue", "MouthInner", "Hair", "ScalpHair", "Bangs",
@@ -223,6 +227,7 @@ def _close_head(am, hc, reach):
             key=lambda f: sum(np.linalg.norm(rgb[w.index] - med) for w in f.verts))            # a texel at an island's
     uv = tuple(sum((lp[uvl].uv for lp in f.loops), Vector((0, 0))) / 3)                  # edge may be another's colour
     fade, bra = bm.verts.layers.float.get("aifade"), bm.verts.layers.float.get("isbra")
+    dl = bm.verts.layers.float.get("dome") or bm.verts.layers.float.new("dome")      # (the nape's hair grows from it)
     seen, closed = set(), 0
     for start in list(adj):
         if start in seen: continue
@@ -251,7 +256,7 @@ def _close_head(am, hc, reach):
             f.normal_update()
             if f.normal.dot(f.calc_center_median() - Vector(hc)) < 0: f.normal_flip()
             for lp in f.loops: lp[uvl].uv = uv
-        for v in rings[1] + rings[2] + [centre]: v[fade] = 1.0; v[bra] = 0.0
+        for v in rings[1] + rings[2] + [centre]: v[fade] = 1.0; v[bra] = 0.0; v[dl] = 1.0
         closed += 1
     bm.to_mesh(am); bm.free()
     return closed
@@ -549,32 +554,96 @@ def _open_armholes(am, rig):
     return int((alpha < 0.5).sum())
 
 def _tint_nape(am, rig, bs):
-    """Under the GLB's hairline at the back of the neck, NAPE_BAND of skin takes the colour of the neck below it (point
-    attribute 'napetint', mixed into its base colour; its triangles there are 1-2 cm, so in the texture's own terms
-    this would mean repainting whole triangles). The dark specks further down the neck go the same way. Rest pose,
-    the rig's space. Returns the vertices tinted."""
+    """Under the GLB's hairline at the back of the neck its texture is dark: a band of hair under the hairline and
+    specks further down. There (point attribute 'napetint') texels darker than the neck below take its colour, by
+    how much darker they are: the skin's own lighter detail stays. (A per-vertex tint over the GLB's 1-2 cm triangles
+    left a grey band and the specks' edges, and fanned across the dome closing the head.) The dome keeps its hair
+    colour: the nape's hair grows from it (_nape_hair). Rest pose, the rig's space. Returns the vertices in the zone."""
     B = rig.data.bones; nz = B["neck01"].head_local.z; yc = B["neck01"].head_local.y
     co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
     rgb = _vertex_rgb(am); hair = rgb @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA
+    dome = _get_attr(am, "dome") > 0.5 if "dome" in am.attributes else np.zeros(len(co), bool)
     back = (co[:, 1] > yc) & (co[:, 2] > nz - 0.04)
     zh = np.percentile(co[back & hair & (np.abs(co[:, 0]) < 0.05) & (co[:, 2] > nz + 0.03), 2], 5)        # the hairline
     side = 1 - _smooth((np.abs(co[:, 0]) - 0.05) / 0.03)
-    lone = hair & (_surface_blur(am, co, hair.astype(float), 6) < 0.5)           # dark specks, not the hairline's mass
-    band = _smooth((co[:, 2] - (zh - NAPE_BAND)) / 0.02) * ((co[:, 2] < zh - 0.003) | ~hair | lone)   # (the band is
-                                                                                       # as dark as the hair)
-    specks = hair & (co[:, 2] < zh - NAPE_BAND)
-    w = np.where(back & (co[:, 2] < zh + 0.01), np.maximum(band, specks) * side, 0.0)
+    w = np.where(back & ~dome, side * _smooth((zh - NAPE_TOP - co[:, 2]) / 0.01) * (1 - _get_attr(am, "isbra")), 0.0)
     ref = back & ~hair & (np.abs(co[:, 0]) < 0.04) & (co[:, 2] > zh - 0.10) & (co[:, 2] < zh - 0.06)
     c = np.median(rgb[ref], 0); lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    luma = float(lin @ np.array([0.2126, 0.7152, 0.0722]))
     _set_attr(am, "napetint", w)
     nt = bs.id_data
-    if nt.nodes.get("NapeTint") is None:
-        at = nt.nodes.new("ShaderNodeAttribute"); at.name = "NapeTintAttr"; at.attribute_name = "napetint"
-        mx = nt.nodes.new("ShaderNodeMix"); mx.name = "NapeTint"; mx.data_type = "RGBA"
-        nt.links.new(at.outputs["Fac"], mx.inputs[0]); nt.links.new(bs.inputs["Base Color"].links[0].from_socket, mx.inputs[6])
-        nt.links.new(mx.outputs[2], bs.inputs["Base Color"])
-    nt.nodes["NapeTint"].inputs[7].default_value = (*lin, 1)
+    def node(kind, name):
+        n = nt.nodes.get(name) or nt.nodes.new(kind); n.name = name; return n
+    at = node("ShaderNodeAttribute", "NapeTintAttr"); at.attribute_name = "napetint"
+    src = bs.inputs["Base Color"].links[0].from_socket
+    mx = node("ShaderNodeMix", "NapeTint"); mx.data_type = "RGBA"
+    if src.node != mx: nt.links.new(src, mx.inputs[6]); nt.links.new(mx.outputs[2], bs.inputs["Base Color"])
+    lu = node("ShaderNodeRGBToBW", "NapeLuma"); nt.links.new(mx.inputs[6].links[0].from_socket, lu.inputs[0])
+    dk = node("ShaderNodeMapRange", "NapeDark"); dk.clamp = True; nt.links.new(lu.outputs[0], dk.inputs["Value"])
+    dk.inputs["From Min"].default_value = luma * NAPE_DARK[0]; dk.inputs["From Max"].default_value = luma * NAPE_DARK[1]
+    fac = node("ShaderNodeMath", "NapeFac"); fac.operation = "MULTIPLY"
+    nt.links.new(at.outputs["Fac"], fac.inputs[0]); nt.links.new(dk.outputs[0], fac.inputs[1]); nt.links.new(fac.outputs[0], mx.inputs[0])
+    mx.inputs[7].default_value = (*lin, 1)
     return int((w > 0.5).sum())
+
+def _nape_hair(ai, rig, hc, tree):
+    """The back of the GLB's head was its ponytail's root; cut, it is a dome (_close_head) in one colour, which showed
+    as a smooth fan under the hair cap's edge. Hair now grows there and over the back of the head (the GLB's hair, the
+    dome; NAPE_HAIR) and runs up over the head's surface into our ponytail's tie. Each point of it is bound to the
+    triangle under it (mhlib.relay_bound_curves lays it for every pose: the strands cross the neck and head bones).
+    Rest pose, the rig's space; `tree` holds the GLB's triangles. Returns the strands."""
+    import mhlib
+    P = NAPE_HAIR; am = ai.data; rs = np.random.default_rng(P["seed"])
+    co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    T = np.empty(len(am.polygons) * 3, np.int64); am.polygons.foreach_get("vertices", T); T = T.reshape(-1, 3)   # all triangles
+    fade = _get_attr(am, "aifade"); dome = _get_attr(am, "dome") > 0.5
+    hair = (_vertex_rgb(am) @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA) | dome
+    tie = np.array(rig["pony_tie"]); d = np.array(rig["pony_dir"]); d /= np.linalg.norm(d)
+    base = Vector(tie - d * 0.006); hc = np.array(hc)
+    A, B, C = co[T[:, 0]], co[T[:, 1]], co[T[:, 2]]; cen = (A + B + C) / 3
+    area = 0.5 * np.linalg.norm(np.cross(B - A, C - A), axis=1)
+    wgt = (area * hair[T].all(1) * (fade[T].min(1) > 0.99) * (cen[:, 1] > hc[1] + 0.01) * (cen[:, 2] < base.z - 0.03)
+           * (1 - _smooth((np.abs(cen[:, 0]) - P["width"]) / 0.03)))
+    f = rs.choice(len(T), P["strands"], p=wgt / wgt.sum()); r1, r2 = np.sqrt(rs.random(len(f))), rs.random(len(f))
+    roots = A[f] * (1 - r1)[:, None] + B[f] * (r1 * (1 - r2))[:, None] + C[f] * (r1 * r2)[:, None]
+    u, v = np.linalg.svd(np.eye(3) - np.outer(d, d))[0][:, :2].T            # across the tie's axis
+    ends = tie + d * 0.012 + np.outer(rs.normal(0, 0.004, len(f)), u) + np.outer(rs.normal(0, 0.004, len(f)), v)
+    lo, hi = P["lift"]; step = P["step"]; strands = []
+    for s in range(len(f)):
+        q, n, _, _ = tree.find_nearest(Vector(roots[s])); p = q + n * lo; pts = [p]; D0 = (base - p).length
+        amp, ph, wl = rs.uniform(0, P["wander"]), rs.uniform(0, 6.3), rs.uniform(0.03, 0.06); run = 0.0
+        for _ in range(200):
+            to = base - p
+            if to.length < 0.02: break
+            t = to - n * to.dot(n)
+            if t.length < 1e-6: break
+            t.normalize(); run += step
+            p = p + t * step + n.cross(t) * (amp * (math.sin(run / wl * 6.283 + ph) - math.sin((run - step) / wl * 6.283 + ph)))
+            q, n, _, _ = tree.find_nearest(p); p = q + n * (lo + (hi - lo) * _smooth(1 - (base - q).length / D0)); pts.append(p)
+        e = Vector(ends[s]); pts += [p.lerp(e, k / 3) for k in (1, 2, 3)]
+        X = np.array(pts); L = np.r_[0, np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]
+        S = np.linspace(0, L[-1], P["points"]); strands.append(np.stack([np.interp(S, L, X[:, k]) for k in range(3)], 1))
+    X = np.concatenate(strands); m = len(X)
+    vi = np.empty((m, 3), np.int64); w = np.empty((m, 3)); off = np.empty(m)
+    for i, x in enumerate(X):
+        q, _, fi, _ = tree.find_nearest(Vector(x)); a, b, c = co[T[fi]]
+        nn = np.cross(b - a, c - a); nn /= np.linalg.norm(nn); qq = np.array(q)
+        v0, v1, v2 = b - a, c - a, qq - a; d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1
+        den = d00 * d11 - d01 * d01; bb = (d11 * d20 - d01 * d21) / den; cc = (d00 * d21 - d01 * d20) / den
+        vi[i] = T[fi]; w[i] = (1 - bb - cc, bb, cc); off[i] = (x - qq) @ nn
+    k = np.arange(P["points"]) / (P["points"] - 1)
+    rad = np.tile(P["radius"] * (0.5 + 0.5 * np.minimum(1.0, k / 0.15)), len(strands))       # finer at the hairline
+    old = bpy.data.objects.get("NapeHair")
+    if old is not None:
+        od = old.data; bpy.data.objects.remove(old); bpy.data.hair_curves.remove(od)
+    mat = bpy.data.materials.get("PonyHair") or mhlib.hair_bsdf_material("PonyHair")
+    ob = mhlib._curves("NapeHair", [P["points"]] * len(strands), X.ravel().tolist(), rad.tolist(), mat, rig, bone=None)
+    at = ob.data.attributes
+    for j in range(3): at.new("bind_v%d" % j, "INT", "POINT").data.foreach_set("value", vi[:, j].tolist())
+    at.new("bind_w", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", w.ravel().tolist())
+    at.new("bind_off", "FLOAT", "POINT").data.foreach_set("value", off.tolist())
+    ob["bind_surface"] = ai.name
+    return len(strands)
 
 def _bra_panels(body, am, rig, skin):
     """The GLB's arms hung fused to its sides, and its bra went with them down to 6 cm under the armpit: with the arms
@@ -710,6 +779,7 @@ def attach(ai, hf):
         if m is not None:
             h = next(n for n in m.node_tree.nodes if n.type == "BSDF_HAIR_PRINCIPLED")
             h.inputs["Melanin"].default_value = HAIR_COLOR["melanin"]; h.inputs["Melanin Redness"].default_value = HAIR_COLOR["redness"]
+        info["nape_hair"] = _nape_hair(ai, rig, hc, tree)
     ai.hide_render = False; ai.hide_viewport = True      # evaluated for rendering only: posing stays fast
     mhpose.SMILE_ON = True; mhpose.reset(); mhpose.ground()
     info["loose_edges_before_subsurf"] = mhlib.loose_edges_before_subsurf()

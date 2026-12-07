@@ -917,6 +917,29 @@ def eye_level(body):
     return sum(zs) / len(zs), min(ys)
 
 
+def relay_bound_curves():
+    """Hair bound to a mesh's surface (_nape_hair in ai_body.py) is laid onto that mesh as it is posed now. Such a
+    curves object names the mesh in its property 'bind_surface' and carries, per point, a triangle of it (bind_v0-2),
+    barycentric weights (bind_w) and a height above it (bind_off), all from the rest pose. It has no parent: world
+    space. Its strands cross the head and neck bones' weights, so neither bone could carry it."""
+    import numpy as np
+    for ob in bpy.data.objects:
+        surf = bpy.data.objects.get(ob.get("bind_surface", "")) if ob.type == "CURVES" else None
+        if surf is None: continue
+        hidden = surf.hide_viewport; surf.hide_viewport = False; bpy.context.view_layer.update()
+        ev = surf.evaluated_get(bpy.context.evaluated_depsgraph_get()); me = ev.to_mesh()
+        X = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", X); ev.to_mesh_clear(); surf.hide_viewport = hidden
+        M = np.array(surf.matrix_world); X = X.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+        at = ob.data.attributes; n = len(ob.data.points)
+        v = np.empty((3, n), np.int64); w = np.empty(n * 3); off = np.empty(n)
+        for k in range(3): at["bind_v%d" % k].data.foreach_get("value", v[k])
+        at["bind_w"].data.foreach_get("vector", w); at["bind_off"].data.foreach_get("value", off); w = w.reshape(-1, 3)
+        A, B, C = X[v[0]], X[v[1]], X[v[2]]
+        nn = np.cross(B - A, C - A); nn /= np.linalg.norm(nn, axis=1, keepdims=True) + 1e-12
+        P = A * w[:, :1] + B * w[:, 1:2] + C * w[:, 2:] + nn * off[:, None]
+        ob.matrix_world = Matrix.Identity(4); ob.data.position_data.foreach_set("vector", P.ravel()); ob.data.update_tag()
+
+
 def _bone_follow(ob, rig, bone):
     pb = rig.pose.bones[bone]
     ob.parent = rig; ob.parent_type = "BONE"; ob.parent_bone = bone
@@ -1416,7 +1439,7 @@ def _curves(name, sizes, pos, rad, mat, rig, bone="head"):
     ra = hc.attributes.get("radius") or hc.attributes.new("radius", "FLOAT", "POINT"); ra.data.foreach_set("value", rad)
     hc.materials.append(mat)
     ob = bpy.data.objects.new(name, hc); bpy.context.scene.collection.objects.link(ob)
-    _bone_follow(ob, rig, bone)
+    if bone is not None: _bone_follow(ob, rig, bone)
     ob.hide_viewport = True      # evaluated for rendering only: keeps Python-triggered scene updates fast
     return ob
 

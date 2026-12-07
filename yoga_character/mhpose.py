@@ -317,6 +317,7 @@ def ground():
     bpy.context.view_layer.update()
     import mhlib
     mhlib.style_ponytail()                 # every pose ends here: let the ponytail hang for this pose
+    mhlib.relay_bound_curves()             # and lay the hair bound to the AI head's surface onto it
     return mz
 
 def lowest(names=("Body",)):
