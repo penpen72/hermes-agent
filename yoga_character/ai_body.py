@@ -49,7 +49,7 @@ BRA_PARTS = ("Bra", "BraBand", "StrapL", "StrapR")      # ours: hidden (shown as
 PONYTAIL_OFF = 0.115     # (our head's size) GLB hair behind its head, further than this from the head's centre: its ponytail
 HAIR_LUMA = 0.30         # GLB texture darker than this is hair
 HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
-HAIR_INSIDE = 0.6        # the inside of the GLB's hair shell: its median hair colour this much darker
+CLOSE_R = 0.12           # (our head's size) openings in the GLB this close to its head's centre, behind it, are closed
 BODY_TONE = (1.21, 1.27, 1.35)   # our skin multiplied to meet the GLB's paler, pinker skin (median skin albedo:
                                  # GLB sRGB 240/196/173, our body 216/174/150)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -140,16 +140,15 @@ def _clean_texture(ai, node):
     me = ai.data
     uv = np.empty(len(me.loops) * 2, np.float32); me.uv_layers.active.data.foreach_get("uv", uv)
     vi = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", vi)
-    body = ~(_get_attr(me, "headrigid")[vi].reshape(-1, 3) > 0.5).any(1)              # triangles (the GLB has no others)
     B = bpy.data.objects["Rig"].data.bones; z_sh = max(B["upperarm01." + s].head_local.z for s in "LR")
     z = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get("co", z)      # rest, the rig's space
-    low = body & (z[2::3][vi].reshape(-1, 3).max(1) < z_sh + 0.02)
-    key = hashlib.sha1(uv.tobytes() + body.tobytes() + low.tobytes() + open(TEXTURE, "rb").read()).hexdigest()[:16]
+    low = z[2::3][vi].reshape(-1, 3).max(1) < z_sh + 0.02                             # triangles (the GLB has no others)
+    key = hashlib.sha1(uv.tobytes() + low.tobytes() + open(TEXTURE, "rb").read()).hexdigest()[:16]
     src, out = os.path.join(ai_face.REF, "texture.png"), os.path.join(ai_face.REF, "texture_clean.png")
     if not os.path.exists(src):
         c = node.image.copy(); c.filepath_raw = src; c.file_format = "PNG"; c.save(); bpy.data.images.remove(c)
     if not os.path.exists(out) or open(out + ".key").read() != key:
-        tri = os.path.join(ai_face.REF, "uv.npz"); np.savez(tri, uv=uv.reshape(-1, 3, 2), tri=vi.reshape(-1, 3), body=body, low=low)
+        tri = os.path.join(ai_face.REF, "uv.npz"); np.savez(tri, uv=uv.reshape(-1, 3, 2), tri=vi.reshape(-1, 3), low=low)
         subprocess.run(["uv", "run", "-q", "--with", "numpy>=1.26,<3", "--with", "scipy>=1.11,<2", "--with", "pillow>=10,<12",
                         "python", "-I", TEXTURE, tri, src, out], check=True)
         os.remove(tri); open(out + ".key", "w").write(key)
@@ -188,8 +187,62 @@ def trim(ai, label, sdist, piece, hf, rig):
     _set_attr(am, "aifade", f_arm * f_waist)
     _set_attr(am, "isbra", bra)
     _delete(am, arms | tail | strands)
+    closed = _close_head(am, hc, CLOSE_R / s)
     for p in am.polygons: p.use_smooth = True
-    return {"arms": int(arms.sum()), "ponytail": int(tail.sum()), "strands": int((strands & ~tail).sum()), "left": len(am.vertices)}
+    return {"arms": int(arms.sum()), "ponytail": int(tail.sum()), "strands": int((strands & ~tail).sum()), "closed": closed,
+            "left": len(am.vertices)}
+
+def _close_head(am, hc, reach):
+    """Cutting the ponytail opened the GLB's head where the ponytail grew out of it: at the nape (10 x 8 cm) and up the
+    back of the head. Through them the head's inside showed, black under the hair. Each opening near the head (within
+    `reach` of its centre, behind it) gets a dome from its rim to the rim's mean distance from the centre, in a colour
+    of the GLB's own hair. Its rim is where the GLB has a boundary edge that no other edge lies on (glTF splits the
+    mesh along texture seams, and those come in pairs)."""
+    from collections import Counter, defaultdict
+    rgb = _vertex_rgb(am); hc = np.array(hc)
+    bm = bmesh.new(); bm.from_mesh(am); uvl = bm.loops.layers.uv.active
+    key = lambda v: tuple(np.round(np.array(v.co) / 1e-6).astype(np.int64))
+    bnd = [(key(e.verts[0]), key(e.verts[1]), e) for e in bm.edges if e.is_boundary]
+    cnt = Counter(frozenset(k[:2]) for k in bnd); adj = defaultdict(set); rim = {}
+    for a, b, e in bnd:
+        if cnt[frozenset((a, b))] == 1: adj[a].add(b); adj[b].add(a); rim[a] = e.verts[0]; rim[b] = e.verts[1]
+    near = [v for v in bm.verts if np.linalg.norm(np.array(v.co) - hc) < reach and v.link_loops]
+    hair = [v for v in near if rgb[v.index] @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA]
+    med = np.median([rgb[v.index] for v in hair], 0); hairs = set(hair)
+    f = min((f for v in hair for f in v.link_faces if all(w in hairs for w in f.verts)),         # inside a hair triangle:
+            key=lambda f: sum(np.linalg.norm(rgb[w.index] - med) for w in f.verts))            # a texel at an island's
+    uv = tuple(sum((lp[uvl].uv for lp in f.loops), Vector((0, 0))) / 3)                  # edge may be another's colour
+    fade, bra = bm.verts.layers.float.get("aifade"), bm.verts.layers.float.get("isbra")
+    seen, closed = set(), 0
+    for start in list(adj):
+        if start in seen: continue
+        comp, st = [], [start]
+        while st:
+            k = st.pop()
+            if k not in seen: seen.add(k); comp.append(k); st.extend(adj[k])
+        P = np.array([tuple(rim[k].co) for k in comp]); c = P.mean(0)
+        if len(comp) < 30 or np.linalg.norm(c - hc) > reach or c[1] < hc[1]: continue
+        ax = np.linalg.svd(P - c)[2]; order = np.argsort(np.arctan2((P - c) @ ax[1], (P - c) @ ax[0]))
+        D = P[order] - hc; r = np.linalg.norm(D, axis=1); dirs = D / r[:, None]
+        dc = dirs.mean(0); dc /= np.linalg.norm(dc); rm = r.mean()
+        rings = [[rim[comp[i]] for i in order]]
+        for t in (1 / 3, 2 / 3):
+            d = (1 - t) * dirs + t * dc; d /= np.linalg.norm(d, axis=1, keepdims=True)
+            rings.append([bm.verts.new(tuple(hc + di * ri)) for di, ri in zip(d, (1 - t) * r + t * rm)])
+        centre = bm.verts.new(tuple(hc + dc * rm)); m = len(order); new = []
+        for k in range(2):
+            for i in range(m):
+                a, b, c2, d = rings[k][i], rings[k][(i + 1) % m], rings[k + 1][(i + 1) % m], rings[k + 1][i]
+                new += [bm.faces.new((a, b, c2)), bm.faces.new((a, c2, d))]        # triangles, like the rest of the GLB
+        new += [bm.faces.new((rings[2][i], rings[2][(i + 1) % m], centre)) for i in range(m)]
+        for f in new:
+            f.normal_update()
+            if f.normal.dot(f.calc_center_median() - Vector(hc)) < 0: f.normal_flip()
+            for lp in f.loops: lp[uvl].uv = uv
+        for v in rings[1] + rings[2] + [centre]: v[fade] = 1.0; v[bra] = 0.0
+        closed += 1
+    bm.to_mesh(am); bm.free()
+    return closed
 
 def _delete(me, mask):
     bm = bmesh.new(); bm.from_mesh(me); bm.verts.ensure_lookup_table()
@@ -393,16 +446,6 @@ def attach(ai, hf):
     nt.links.new(at.outputs["Fac"], bs.inputs["Alpha"]); mat.blend_method = "HASHED"
     bs.inputs["Roughness"].default_value = 0.55
     _clean_texture(ai, bs.inputs["Base Color"].links[0].from_node)
-    # inside the GLB's head: through the hole its cut ponytail left at the nape, the inside of its hair shell showed
-    # the face's texture, as a dark red scrawl under the hair; it is now the hair's own colour, in shadow
-    rgb = _vertex_rgb(am); hairs = (_get_attr(am, "headrigid") > 0.5) & (rgb @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA)
-    inner = np.median(rgb[hairs], 0) ** 2.2 * HAIR_INSIDE
-    geo = nt.nodes.new("ShaderNodeNewGeometry"); hr = nt.nodes.new("ShaderNodeAttribute"); hr.attribute_name = "headrigid"
-    inside = nt.nodes.new("ShaderNodeMath"); inside.operation = "MULTIPLY"
-    nt.links.new(geo.outputs["Backfacing"], inside.inputs[0]); nt.links.new(hr.outputs["Fac"], inside.inputs[1])
-    mix = nt.nodes.new("ShaderNodeMix"); mix.data_type = "RGBA"; mix.inputs[7].default_value = (*inner, 1)
-    nt.links.new(bs.inputs["Base Color"].links[0].from_socket, mix.inputs[6]); nt.links.new(inside.outputs[0], mix.inputs[0])
-    nt.links.new(mix.outputs[2], bs.inputs["Base Color"])
     sk = bpy.data.materials["Skin"]; snt = sk.node_tree; sb = next(n for n in snt.nodes if n.type == "BSDF_PRINCIPLED")
     if snt.nodes.get("AITone") is None and sb.inputs["Base Color"].links:
         src = sb.inputs["Base Color"].links[0].from_socket
