@@ -66,6 +66,7 @@ PONYTAIL_OFF = 0.115     # (our head's size) GLB hair behind its head, further t
 HAIR_LUMA = 0.30         # GLB texture darker than this is hair
 HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
 CLOSE_R = 0.12           # (our head's size) openings in the GLB this close to its head's centre, behind it, are closed
+DOME_RELAX = 60         # smoothing steps for the domes
 HOLE_REACH, HOLE_SIZE = 1.5, 0.025     # and holes under HOLE_SIZE across within HOLE_REACH times that are filled
 BODY_TONE = (1.21, 1.27, 1.35)   # our skin multiplied to meet the GLB's paler, pinker skin (median skin albedo:
                                  # GLB sRGB 240/196/173, our body 216/174/150)
@@ -250,9 +251,22 @@ def _close_head(am, hc, reach):
             if f.normal.dot(f.calc_center_median() - Vector(hc)) < 0: f.normal_flip()
             for lp in f.loops: lp[uvl].uv = uv
         for v in rings[1] + rings[2] + [centre]: v[fade] = 1.0; v[bra] = 0.0; v[dl] = 1.0
+        _relax_dome(rings[1] + rings[2] + [centre], hc)
         closed += 1
     bm.to_mesh(am); bm.free()
     return closed
+
+def _relax_dome(verts, hc, iters=DOME_RELAX):
+    """A dome's rings followed its rim's zig-zags and folded: shaded, they fanned out from its centre. Each of its
+    vertices (BMVerts; the rim stays) moves to its neighbours' mean direction and mean distance from the head's
+    centre `hc`, `iters` times: a smooth cap, round like the head."""
+    hc = Vector(tuple(hc)); nb = {v: [e.other_vert(v) for e in v.link_edges] for v in verts}
+    for _ in range(iters):
+        new = {}
+        for v in verts:
+            ds = [w.co - hc for w in nb[v]]
+            new[v] = hc + sum((d.normalized() for d in ds), Vector()).normalized() * (sum(d.length for d in ds) / len(ds))
+        for v, p in new.items(): v.co = p
 
 def _rims(bm):
     """The GLB's true boundary: edges on its boundary that no other edge lies on (glTF splits the mesh along texture
