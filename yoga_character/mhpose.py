@@ -428,9 +428,10 @@ def _downdog(tilt):
     spine = (0, -math.cos(a), -math.sin(a))
     along = lambda deg: (0, -math.cos(a + math.radians(deg)), -math.sin(a + math.radians(deg)))
     n1, n2, n3, hd = DOWNDOG["neck"]          # the neck and head in line with the arms: the head between them, the crown
-    set_dirs({"spine05": spine, "spine04": spine, "spine03": spine, "spine02": spine, "spine01": spine,     # to the floor
-              "neck01": along(n1), "neck02": along(n2), "neck03": along(n3), "head": along(hd)},
-             _pelvis_tilt(spine, DOWNDOG["pelvis"]))
+    rots = _pelvis_tilt(spine, DOWNDOG["pelvis"])
+    low = _lower_spine(spine, DOWNDOG["pelvis"]) if rots else spine    # the waist's share bends over two joints
+    set_dirs({"spine05": low, "spine04": spine, "spine03": spine, "spine02": spine, "spine01": spine,     # to the floor
+              "neck01": along(n1), "neck02": along(n2), "neck03": along(n3), "head": along(hd)}, rots)
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R"); hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
     arm_dir = Vector(spine).normalized()
     reach = 0.56
@@ -454,10 +455,17 @@ def _pelvis_tilt(spine, share):
     q = rest.rotation_difference(Vector(spine).normalized())
     return {"root": Quaternion().slerp(q, share)}
 
-DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=-0.6, pelvis=1.0)
+def _lower_spine(spine, share):
+    """spine05's direction halfway between the tilted pelvis and the torso line."""
+    b = rig().data.bones["spine05"]; rest = (rig().matrix_world.to_3x3() @ b.y_axis).normalized()
+    q = rest.rotation_difference(Vector(spine).normalized())
+    return tuple(Quaternion().slerp(q, share + (1 - share) / 2) @ rest)
+
+DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=-0.6, pelvis=0.6)
 # neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
 # 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (< 0 straightens);
-# pelvis: _pelvis_tilt's share
+# pelvis: _pelvis_tilt's share (1.0: the whole fold at the hips, ~110 degrees, folded the buttocks over; 0.6 bends the
+# waist and the hips ~55 degrees each)
 
 TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0, pelvis=0.6)
 # head: the head bone's direction; shin: how far up the shin (ankle 0, knee 1) the lower hand may rest, the arms in one
