@@ -55,6 +55,9 @@ ARMHOLE_LAY = 0.035  # and the bra comes down onto our skin towards them over th
                      # laid on only where it faded, within 1 cm, it stepped down and folded there when the arms rose)
 PANEL_DROP = 0.02    # under the armholes our skin is painted as the bra up to this far under the armpit's crease ...
 PANEL_EDGE = 0.003   # ... the paint's edge this soft
+PANEL_TINT = (0.94, 1.09, 1.13)   # the panel's colour against the light our armpit's skin bounces on it (redder than the
+                    # GLB's bra beside it: an inner layer, the review said); full strength (0.92, 1.12, 1.18) went mauve where
+                    # the arms are raised (downward-facing dog) and the panel lies open to the sky
 NAPE_TOP = 0.003     # under the GLB's hairline at the back of the neck from this far down, texels darker than the neck
 NAPE_DARK = (0.95, 0.65)    # take its colour: from none at this share of its luminance to all at this one (the
                             # cut ponytail's shadow was a grey band there, and its texture carried dark specks)
@@ -80,17 +83,19 @@ NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), rad
                      # occiput; wander = sideways amplitude
 BRA_LIFT = 0.0015    # the GLB's bra stands this far off our skin
 STRAP_LIFT = 0.0025  # ... and its straps over the shoulders this much further
-LIP_SEAM = dict(front=0.004, mid=0.003, split=0.62, rise=1.5, fade=(0.85, 1.05))   # the lips' meeting line: drawn on their
+LIP_SEAM = dict(front=0.004, mid=0.003, split=0.62, rise=1.5, fade=(0.92, 1.08))   # the lips' meeting line: drawn on their
 # front (texels' median depth + front), at the middle (within `mid`) `split` of the way up from the lower lip's edge
 # to the upper's (the lower lip is the fuller), rising to the corners as |x|^rise, faded out from fade[0] to fade[1]
 # of the way to them
 LIPS = (0.09, 0.057, 0.003)   # the lips lie this far under our eyes (m), their box grown by this (_mouth)
+BRA_RIM_UNDER = 0.13  # the bra's edges are redrawn (ai_texture.bra_rim) on triangles this far under our eyes
 LIP_EVEN = dict(grid=0.0002, sigma=0.0008, fade=0.003, behind=0.012, passes=3000)   # the lips' surface laid on its
 # front: a depth map (this grid) blurred by sigma, over the _mouth box fading out `fade` past it (vertices more than
 # `behind` under the front stay); untangled across in at most `passes`
 BRA_SMOOTH = (10, 0.5, -0.53)   # Taubin passes over the GLB's bra (lambda, mu: smoothing without shrinking)
 STRAY_OFF = 0.0065   # half-faded GLB vertices further than this off our pressed skin are faded out
 BRA_TEXEL = (-0.02, 0.01)   # texel blue minus green (linear): skin below, the bra's pink above (bra edge zone alpha)
+BRA_RING = 2         # rings of the GLB's skin kept along the bra's edge, cut out by their texels' colour (_lateral_skin)
 EDGE_DEPTH = 0.0015  # our skin under the bra edge's cut-out triangles: this far under them (it shows through them)
 BACK_GLOW = 0.6      # the GLB's back faces (its inside, seen through slits) glow in its hair's colour this bright
 CONFORM_REACH = 0.04 # under the opaque GLB, our surface within this distance is pressed in ...
@@ -105,10 +110,10 @@ BANG_LAYER = (0.0015, 0.03, 0.015, 0.04, 0.07)   # the bangs: GLB surface 1.5-30
                          # centre, above the eyes by 1.5 cm, 4 cm in front of the centre, within 7 cm of the middle
 BANG_SIDES = (0.055, 0.09, -0.005)   # and by the temples, 5.5-9 cm out (past the eyes' corners), from 5 mm under them
 BANG_LIGHT = (0.08, 0.20)    # texel luminance (linear) from which their undersides are darkened, to which fully
-HAIR_SHINE = dict(luma=(0.06, 0.15), roughness=0.72, specular=0.2, tint=(0.80, 0.55, 0.40), saturation=1.5)   # the GLB's
-# hair: duller than its skin, its highlight tinted warm brown, its colour 1.5x as saturated (the top of the head lit by
-# the sky read as a grey shell, greyer than the red-brown bangs)
-HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
+HAIR_SHINE = dict(luma=(0.06, 0.15), roughness=0.72, specular=0.1, tint=(0.80, 0.55, 0.40), saturation=0.72, value=0.78)
+# the GLB's hair: duller than its skin, its highlight tinted warm brown (the top of the head lit by the sky read as a
+# grey shell), its colour less saturated and darker (copper and glossy, it read as another hair than the ponytail)
+HAIR_COLOR = dict(melanin=0.72, redness=0.66)   # our ponytail re-coloured to the GLB's brown (HAIR_SHINE)
 CLOSE_R = 0.12           # (our head's size) openings in the GLB this close to its head's centre, behind it, are closed
 DOME_RELAX = 60         # smoothing steps for the domes
 HOLE_REACH, HOLE_SIZE = 1.5, 0.025     # and holes under HOLE_SIZE across within HOLE_REACH times that are filled
@@ -303,17 +308,20 @@ def _clean_texture(ai, node, ez):
     xyz = P.reshape(-1, 3, 3).astype(np.float32); xyz0 = xyz.copy()
     if me.attributes.get("lip0") is not None:                    # where _even_lips found the vertices
         l0 = np.empty(len(me.vertices) * 3, np.float32); me.attributes["lip0"].data.foreach_get("vector", l0)
-        xyz0 = l0.reshape(-1, 3)[vi].reshape(-1, 3, 3); mouth |= np.abs(xyz0 - xyz)[..., [0, 2]].max((1, 2)) > 1e-7
+        xyz0 = l0.reshape(-1, 3)[vi].reshape(-1, 3, 3); g = LIP_EVEN["fade"] + 0.001      # (later steps move others: the bra's)
+        near = np.all((xyz0 > lo - g) & (xyz0 < hi + g), 2).all(1)
+        mouth |= near & (np.abs(xyz0 - xyz)[..., [0, 2]].max((1, 2)) > 1e-7)
     seam, seamw, line = _lip_seam(me, ez, vi); seamw = np.where(mouth[:, None], seamw, 0.0)
+    torso = P[:, 2].reshape(-1, 3).max(1) < ez - BRA_RIM_UNDER                    # the bra's edges (ai_texture.bra_rim)
     key = hashlib.sha1(uv.tobytes() + low.tobytes() + mouth.tobytes() + seam.astype(np.float32).tobytes() + xyz[mouth].tobytes()
-                       + xyz0[mouth].tobytes()
+                       + xyz0[mouth].tobytes() + torso.tobytes()
                        + open(TEXTURE, "rb").read()).hexdigest()[:16]
     src, out = os.path.join(ai_face.REF, "texture.png"), os.path.join(ai_face.REF, "texture_clean.png")
     if not os.path.exists(src):
         c = node.image.copy(); c.filepath_raw = src; c.file_format = "PNG"; c.save(); bpy.data.images.remove(c)
     if not os.path.exists(out) or open(out + ".key").read() != key:
         tri = os.path.join(ai_face.REF, "uv.npz"); np.savez(tri, uv=uv.reshape(-1, 3, 2), tri=vi.reshape(-1, 3), low=low, mouth=mouth,
-                                                          seam=seam.astype(np.float32), seamw=seamw.astype(np.float32), xyz=xyz, xyz0=xyz0)
+                                                          seam=seam.astype(np.float32), seamw=seamw.astype(np.float32), xyz=xyz, xyz0=xyz0, torso=torso)
         subprocess.run(["uv", "run", "-q", "--with", "numpy>=1.26,<3", "--with", "scipy>=1.11,<2", "--with", "pillow>=10,<12",
                         "python", "-I", TEXTURE, tri, src, out], check=True)
         os.remove(tri); open(out + ".key", "w").write(key)
@@ -343,7 +351,7 @@ def _hair_shine(bs):
     hs = nt.nodes.get("HairSat") or nt.nodes.new("ShaderNodeHueSaturation"); hs.name = "HairSat"
     if bs.inputs["Base Color"].links[0].from_node == tex:
         nt.links.new(tex.outputs["Color"], hs.inputs["Color"]); nt.links.new(hs.outputs["Color"], bs.inputs["Base Color"])
-    nt.links.new(hm.outputs[0], hs.inputs["Fac"]); hs.inputs["Saturation"].default_value = P["saturation"]
+    nt.links.new(hm.outputs[0], hs.inputs["Fac"]); hs.inputs["Saturation"].default_value = P["saturation"]; hs.inputs["Value"].default_value = P["value"]
 
 def _head_frame(ai, rig, body):
     """The face transform (GLB -> ours) and, through it, the GLB's head centre and chin (world)."""
@@ -685,6 +693,8 @@ def _lateral_skin(me, G, bra, fade):
     head = lab[np.argmax(np.where(skin, G[:, 2], -np.inf))]
     started = np.zeros(n, bool); started[lab[skin & (fade < 0.5)]] = True
     ring = np.zeros(n, bool); ring[a[~skin[b]]] = True; ring[b[~skin[a]]] = True
+    for _ in range(BRA_RING - 1):                  # (the edge redrawn smooth, ai_texture.bra_rim, can pass one ring out)
+        g = ring.copy(); g[a[ring[b]]] = True; g[b[ring[a]]] = True; ring = g & skin
     cut = skin & started[lab] & (lab != head)
     return cut & ~ring, cut & ring
 
@@ -1155,7 +1165,7 @@ def _bra_panels(body, am, rig, skin):
         nt.links.new(f, mn.inputs[0]); nt.links.new(nrm.links[0].from_socket if nrm.links else geo.outputs["Normal"], mn.inputs[4])
         nt.links.new(geo.outputs["Normal"], mn.inputs[5]); nt.links.new(mn.outputs[1], bs.inputs["Normal"])
     e = PANEL_EDGE / 0.01 / 2; mr = nt.nodes["BraPanelF"]; mr.inputs["From Min"].default_value = -e; mr.inputs["From Max"].default_value = e
-    nt.nodes["BraPanelColor"].inputs[7].default_value = (*lin, 1)
+    nt.nodes["BraPanelColor"].inputs[7].default_value = (*(lin * np.array(PANEL_TINT)), 1)
     return out
 
 def _smooth_bra(am):

@@ -4,7 +4,8 @@ Runs outside Blender:  uv run --with "numpy>=1.26,<3" --with "scipy>=1.11,<2" --
                        ai_texture.py IN SRC OUT
 IN  (written by ai_body._clean_texture), per GLB triangle: uv (faces, 3, 2) in texture space, tri (faces, 3) vertex
      indices, low = below the shoulders (the trim left no hair there) or on the bra, mouth = in a box round the lips
-     or moved by _even_lips, xyz / xyz0 (faces, 3, 3) = the corners' positions (rest pose) now / before it.
+     or moved by _even_lips, xyz / xyz0 (faces, 3, 3) = the corners' positions (rest pose) now / before it,
+     torso = under the chin.
 SRC the GLB's base colour; OUT the cleaned copy.
 
 The generator fills the atlas around its islands with hair-brown, and the islands' edges carry slivers of it. On the
@@ -29,6 +30,8 @@ BROWN_SAT = 0.45      # ... and more saturated (max - min) / max, with red over 
 GROW = 2              # texels: the slivers' soft edges go with them
 VIOLET = (0.35, 1.4, 0.75, 0.85)    # darker than this, blue over this x green and this x red: blue := this x green
 LIP_SOFT = 1.5        # texels: the lips' colour blurred this much (sigma; about 0.5 mm)
+BRA_RIM = dict(lin=(-0.02, 0.01), iters=6, edge=(0.35, 0.65))   # the bra's edge: texel linear blue minus green from
+# skin's to the bra's (the material's BRA_TEXEL), smoothing passes along the surface, the edge's band in that share
 LIP_FRONT = dict(grid=0.0002, red=(0.22, 0.32), edge=0.0005, colour=0.0012, skin=0.002, dark=0.85)   # the lips as
 # seen from the front (IN's xyz0): this grid; texel red minus green from skin's to lips'; their outline blurred by
 # `edge`, their colour by `colour` (without texels darker than `dark` x their median), skin's (to cover the old
@@ -59,6 +62,46 @@ def blur(a, valid, sigma):
     w = ndimage.gaussian_filter(valid.astype(np.float32), sigma)
     if a.ndim == 3: return np.stack([blur(a[..., k], valid, sigma) for k in range(a.shape[2])], 2)
     return ndimage.gaussian_filter(np.where(valid, a, 0).astype(np.float32), sigma) / np.maximum(w, 1e-6)
+
+def bra_rim(out, uv, xyz, sel, covered, size):
+    """The bra's edge as a smooth curve: the GLB painted it ragged (torn paper along the straps, the armholes and the
+    neckline; the material cuts the skin-coloured side out where ours takes over, so the cut is as ragged). Per
+    vertex (welded by position) its texels' share of bra (linear blue minus green, BRA_RIM["lin"]) is smoothed along
+    the surface (BRA_RIM["iters"]), as are the bra's and the skin's colours; over the triangles `sel` that straddle
+    it, each texel is the bra's (its own colour where it is bra, else the bra's nearby) where that share, interpolated,
+    passes BRA_RIM["edge"], else skin's. Returns the texels changed."""
+    P = BRA_RIM; W, H = size; T = len(uv)
+    lin = lambda c: np.where(c <= 0.04045, c / 12.92, ((np.maximum(c, 0) + 0.055) / 1.055) ** 2.4)
+    share = lambda c: np.clip((lin(c[..., 2]) - lin(c[..., 1]) - P["lin"][0]) / (P["lin"][1] - P["lin"][0]), 0, 1)
+    col = np.stack([ndimage.map_coordinates(ndimage.uniform_filter(out[..., k], 3), [uv[..., 1].ravel(), uv[..., 0].ravel()],
+                                            order=1, mode="nearest").reshape(T, 3) for k in range(3)], 2)
+    r = share(col)
+    _, vid = np.unique(np.round(xyz.reshape(-1, 3) / 2e-6).astype(np.int64), axis=0, return_inverse=True); vid = vid.reshape(T, 3)
+    n = int(vid.max()) + 1; v = vid[sel]
+    e = np.r_[v[:, [0, 1]], v[:, [1, 2]], v[:, [2, 0]]]
+    A = sp.coo_matrix((np.ones(2 * len(e)), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), shape=(n, n)).tocsr()
+    A.data[:] = 1.0; deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)
+    cnt = np.maximum(np.bincount(v.ravel(), minlength=n), 1)
+    def smooth(x, it):
+        for _ in range(it): x = 0.5 * x + 0.5 * (A @ x) / deg
+        return x
+    rv = smooth(np.bincount(v.ravel(), r[sel].ravel(), n) / cnt, P["iters"])
+    def field(wt):
+        den = smooth(np.bincount(v.ravel(), wt.ravel(), n), P["iters"] * 2) + 1e-9
+        return np.stack([smooth(np.bincount(v.ravel(), (wt * col[sel][..., k]).ravel(), n), P["iters"] * 2) / den for k in range(3)], 1)
+    braC, skinC = field(r[sel]), field(1 - r[sel])
+    b = rv[vid]; e0, e1 = P["edge"]
+    faces = np.nonzero(sel & (b.min(1) < e1) & (b.max(1) > e0))[0]
+    B = interp(uv, b, faces, size); on = np.isfinite(B)
+    t = np.clip((B[on] - e0) / (e1 - e0), 0, 1); t = (t * t * (3 - 2 * t))[:, None]
+    bc = np.stack([interp(uv, braC[vid][..., k], faces, size)[on] for k in range(3)], 1)
+    sc = np.stack([interp(uv, skinC[vid][..., k], faces, size)[on] for k in range(3)], 1)
+    own = out[on]; ro = share(own)[:, None]
+    out[on] = t * (own * ro + bc * (1 - ro)) + (1 - t) * (own * (1 - ro) + sc * ro)
+    pad = ndimage.binary_dilation(on, iterations=3) & ~covered & ~on
+    rr, cc = np.nonzero(pad | on); sl = np.s_[rr.min():rr.max() + 1, cc.min():cc.max() + 1]
+    iy, ix = nearest(on[sl]); o = out[sl]; o[pad[sl]] = o[iy[pad[sl]], ix[pad[sl]]]
+    return int(on.sum())
 
 def lips_front(out, uv, xyz0, xyz, faces, covered, size):
     """The lips' colour remade from how they looked from the front: the GLB's lip colour stopped at its triangles'
@@ -130,6 +173,7 @@ def main(src_npz, src_png, out_png):
         for k in range(3):
             num = ndimage.gaussian_filter(out[sl][..., k] * own, LIP_SOFT)
             out[sl][..., k][fix] = (num / np.maximum(den, 1e-6))[fix]
+    rim = bra_rim(out, uv, d["xyz"], d["torso"], covered, (W, H)) if "torso" in d.files else 0
     evened = lips_front(out, uv, d["xyz0"], d["xyz"], np.nonzero(d["mouth"])[0], covered, (W, H)) if "xyz" in d.files else 0
     seamed = 0
     if "seam" in d.files:                  # the lips' meeting line: signed distance to it and its weight, per corner
@@ -142,7 +186,7 @@ def main(src_npz, src_png, out_png):
     violet = (out @ np.array([0.30, 0.59, 0.11]) < lum) & (b > k_g * g) & (b > k_r * r)
     out[..., 2] = np.where(violet, to * g, b)
     Image.fromarray(np.round(out * 255).astype(np.uint8)).save(out_png)
-    print("islands", piece.max() + 1, "texels replaced", replaced, "lips softened", int(soft.sum()), "lips remade", evened, "seam", seamed, "violet", int(violet.sum()))
+    print("islands", piece.max() + 1, "texels replaced", replaced, "lips softened", int(soft.sum()), "bra rim", rim, "lips remade", evened, "seam", seamed, "violet", int(violet.sum()))
 
 if __name__ == "__main__":
     main(*sys.argv[1:4])

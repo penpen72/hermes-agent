@@ -54,7 +54,9 @@ def smile(amount=None, jaw_deg=0.0):
 LIP_SEAL = None          # (oris01 dz, oris05 dz) found once per build by calibrate_lip_seal()
 JAW_CLOSE = 0.0         # degrees the jaw closes so the lips meet (found by calibrate_lip_seal)
 THUMB_IN = 15.0             # relaxed hands: the thumb turned in toward the index finger by this much (deg)
-TREE_SOLE = (0.13, 0.29)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
+TREE_SOLE = (0.13, 0.22)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
+TREE_POLE = (0.65, -0.25, 0.40)   # ... and the point its knee bends towards (world). (At 0.29 the thigh stood level, the
+                            # shin hidden behind it and the foot hanging from the groin like a spike)
 
 def _lip_midline(body):
     """Rest-mesh indices of the upper- and lower-lip midline vertices nearest the lip contact line."""
@@ -358,7 +360,7 @@ def tree():
     # the ankle high on the inner right thigh (heel by the groin, toes well above the knee: at knee + 0.17, and on the
     # thigh's surface, the foot sank into the thigh and its toes showed at the knee, the placement teachers warn against)
     sole = Vector((hipR.x + TREE_SOLE[0], -0.03, kneeR.z + TREE_SOLE[1]))
-    ik("leg.L", sole, (0.65, -0.15, 0.55))
+    ik("leg.L", sole, TREE_POLE)
     # toes down, the sole turned to the thigh: the top of the foot faces out (+x). The ankle sits a foot's depth off
     # the thigh (with the ankle on its surface the foot went into the thigh, heel and toes poking out by the knee)
     r_ = rig(); b = r_.data.bones["foot.L"]; M = (r_.matrix_world @ b.matrix_local).to_3x3()

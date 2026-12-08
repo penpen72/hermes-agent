@@ -54,8 +54,8 @@ SHOULDER_WIDE = 0.4
 ARM_SLIM = 0.5            # slimmer arms and less deltoid: the shoulders read rounded and bulky otherwise
 CALF_SHAPE = 0.3
 BUST = 0.50                # cup size (0.22 before the second reference, which is curvier)
-WAIST_SLIM = 0.8
-HIPS_FULL = 0.48
+WAIST_SLIM = 0.35         # (0.8 read as a wasp waist: 0.58 of the hips from the front)
+HIPS_FULL = 0.35
 THIGH_SLIM = 1.0           # slimmer thighs: with the feet hip-width apart the legs separate below the crotch, as on the reference
 EYE_SCALE = 0.8
 EYE_APART = 0.35           # eyes further apart (MakeHuman's default pupil distance is ~53 mm; this adds ~3 mm). The face then
@@ -764,17 +764,20 @@ def scalp_cap(body, rig, cap):
 
 
 HAIR_STYLE = "ponytail"    # "ponytail" (high, wavy, as in the second reference sheet) or "bun"
-PONYTAIL = dict(elev_deg=30.0, length=0.38, locks=90, strands=64000, spread=0.14, stiff=0.05, bend=(0.10, 0.35), margin=0.030,
+PONYTAIL = dict(elev_deg=30.0, length=0.42, point=0.32, locks=90, strands=64000, spread=0.14, stiff=0.05, bend=(0.10, 0.35), margin=0.030,
                 girth=0.022, widen=1.7, cohesion=0.35, wave=0.007, wavelength=0.13, phase=0.35, radius=0.00007, lift=-0.10, flick=0.05,
                 lock=(0.005, 0.011), keep=0.75)
 # spread / lift / stiff decide the silhouette: with spread 0.48, lift 0.45 and stiff 0.10 the tail stood up like a fountain;
 # with spread 0.38 and girth 0.030 it read from behind as a wide veil over the head, not a tail. lock: a lock's width at
-# the tie and its widest; keep: the shortest strand's share of its lock. Strands are about twice real hair's radius: at
+# the tie and its widest; keep: the shortest strand's share of its lock; point: how much shorter the tail's outer locks
+# are than its middle ones (all one length, the tail ended in a straight cut). Strands are about twice real hair's radius: at
 # real thickness and this count the tail rendered as a grey haze. bend: gravity's pull per step at the tie and the
 # extra it gains over `stiff` metres -- the tail arcs over within ~6 cm of the tie (with 0.05 + 0.30 * (run / 0.09)^2 it
 # ran out 10 cm level, a flat-topped block, then dropped at a right angle). widen: the tail's width across the back
 # where it falls (from behind it read as a thin strip); phase: how far the locks' waves drift apart (at 0.6 the tail
 # split into separate wavy ropes); cohesion: how much of each lock's own way it keeps past the tie
+
+PONY_FLOOR = 0.004   # the ponytail's strands stay this far over the ground (z = 0)
 
 def make_ponytail(rig, tie, direction):
     """Hair tie plus the tail. The tail is laid out by style_ponytail() for the pose the character is in."""
@@ -826,7 +829,10 @@ def style_ponytail(seed=17):
         ai_kd = kdtree.KDTree(len(ids))                          # from the head, or the tail was pulled onto it
         for i in ids: ai_kd.insert(co[i], int(i))
         ai_kd.balance(); ai_n = nr
-    def collide(p):                                              # inside the body or too close: onto its surface
+    def collide(p):                                              # under the floor (downward dog: the tail reached the
+        q, n = collide_body(p)                                   # mat and went through it): onto it
+        return (Vector((q.x, q.y, PONY_FLOOR)), Vector((0, 0, 1))) if q.z < PONY_FLOOR else (q, n)
+    def collide_body(p):                                         # inside the body or too close: onto its surface
         hit = bvh.find_nearest(p); margin = P["margin"]
         if ai_kd is not None:
             c_, i_, d_ = ai_kd.find(p)
@@ -850,7 +856,7 @@ def style_ponytail(seed=17):
         u0, v0 = side_of(d0); a = rnd.uniform(0, 2 * math.pi); r = math.sqrt(rnd.random())
         d = (d0 + (u0 * math.cos(a) + v0 * math.sin(a)) * r * P["spread"]).normalized()
         p = tie + (u0 * math.cos(a) + v0 * math.sin(a)) * r * 0.009
-        L = P["length"] * rnd.uniform(0.78, 1.0); ds = L / steps; pts = [p.copy()]; dirs = [d.copy()]
+        L = P["length"] * rnd.uniform(0.88, 1.0) * (1 - P["point"] * r * r); ds = L / steps; pts = [p.copy()]; dirs = [d.copy()]
         for k in range(steps):
             run = (k + 1) * ds
             bend = P["bend"][0] + P["bend"][1] * min(1.0, run / P["stiff"])    # held by the tie, then gravity takes over
@@ -1446,7 +1452,7 @@ def add_corrective_smooth(names, iterations=8, factor=0.5):
 
 # ====================================================================== hairstyle v2 (soft, voluminous, like the reference)
 HAIR_MELANIN, HAIR_REDNESS = 0.62, 0.88      # auburn, as in the second reference
-THIN_HAIR = dict(melanin=0.78, redness=0.78)   # bangs and wisps: thin layers over skin transmit light and turn ginger otherwise
+THIN_HAIR = dict(melanin=0.86, redness=0.48)   # bangs and wisps: thin layers over skin transmit light and turn ginger otherwise
 
 def hair_bsdf_material(name="HairStrands", melanin=None, redness=None):
     m = bpy.data.materials.new(name); m.use_nodes = True; nt = m.node_tree
