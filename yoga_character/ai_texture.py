@@ -36,7 +36,7 @@ LIP_FRONT = dict(grid=0.0002, red=(0.22, 0.32), edge=0.0005, colour=0.0012, skin
 # seen from the front (IN's xyz0): this grid; texel red minus green from skin's to lips'; their outline blurred by
 # `edge`, their colour by `colour` (without texels darker than `dark` x their median), skin's (to cover the old
 # outline's teeth) by `skin`
-SEAM = (0.00045, (0.70, 0.56, 0.56))   # the line where the lips meet: its half-width (m, gaussian) and the colour
+SEAM = (0.0005, (0.74, 0.60, 0.60))   # the line where the lips meet: its half-width (m, gaussian) and the colour
                                        # multiplied in on it (the GLB drew none: the closed lips read as one blob)
 
 def raster(tri, ids, size):

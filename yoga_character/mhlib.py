@@ -764,8 +764,8 @@ def scalp_cap(body, rig, cap):
 
 
 HAIR_STYLE = "ponytail"    # "ponytail" (high, wavy, as in the second reference sheet) or "bun"
-PONYTAIL = dict(elev_deg=30.0, length=0.42, point=0.32, locks=90, strands=64000, spread=0.14, stiff=0.05, bend=(0.10, 0.35), margin=0.030,
-                girth=0.022, widen=1.7, cohesion=0.35, wave=0.007, wavelength=0.13, phase=0.35, radius=0.00007, lift=-0.10, flick=0.05,
+PONYTAIL = dict(elev_deg=30.0, length=0.38, point=0.32, locks=90, strands=64000, spread=0.14, stiff=0.01, bend=(0.35, 0.35), margin=0.030,
+                girth=0.022, widen=1.35, cohesion=0.35, wave=0.007, wavelength=0.13, phase=0.35, radius=0.00007, lift=-0.70, flick=0.05,
                 lock=(0.005, 0.011), keep=0.75)
 # spread / lift / stiff decide the silhouette: with spread 0.48, lift 0.45 and stiff 0.10 the tail stood up like a fountain;
 # with spread 0.38 and girth 0.030 it read from behind as a wide veil over the head, not a tail. lock: a lock's width at
@@ -773,7 +773,8 @@ PONYTAIL = dict(elev_deg=30.0, length=0.42, point=0.32, locks=90, strands=64000,
 # are than its middle ones (all one length, the tail ended in a straight cut). Strands are about twice real hair's radius: at
 # real thickness and this count the tail rendered as a grey haze. bend: gravity's pull per step at the tie and the
 # extra it gains over `stiff` metres -- the tail arcs over within ~6 cm of the tie (with 0.05 + 0.30 * (run / 0.09)^2 it
-# ran out 10 cm level, a flat-topped block, then dropped at a right angle). widen: the tail's width across the back
+# ran out 10 cm level, a flat-topped block, then dropped at a right angle; with lift -0.10, stiff 0.05 and bend 0.10 at the
+# tie it rose over the tie and curled down, a hollow loop from the side with the sky through it). widen: the tail's width across the back
 # where it falls (from behind it read as a thin strip); phase: how far the locks' waves drift apart (at 0.6 the tail
 # split into separate wavy ropes); cohesion: how much of each lock's own way it keeps past the tie
 
