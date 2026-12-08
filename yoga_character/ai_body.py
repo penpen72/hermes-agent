@@ -1433,4 +1433,6 @@ def build():
     info["trim"] = trim(ai, label, sdist, piece, hf, rig)
     info["bind"] = bind(ai, axes, hf)
     info["attach"] = attach(ai, hf)
+    import ai_trim
+    info["binding"] = ai_trim.build(ai, rig)              # the bra's edges bound (its own object), the GLB's cut under them
     return info
