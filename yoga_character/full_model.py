@@ -517,7 +517,9 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     Ws = np.where(keep & (Ws > 0.004), Ws, 0); Ws /= np.maximum(Ws.sum(1, keepdims=True), 1e-9)
     return Ws[inv], order, Q, {"verts": nU, "flipped": flipped, "hair": int((hw > 0.5).sum()), "ponytail": int((pf > 0.5).sum()),
                                "ponytail_len_m": round(float(L), 3), "armpit_verts": int(len(m)),
-                               "dist_mm_p50": round(float(np.median(dist)) * 1000, 1)}
+                               "dist_mm_p50": round(float(np.median(dist)) * 1000, 1),
+                               "dist_mm_p50_below_neck": round(float(np.median(dist[U[:, 2] < ctx["neck_z"]])) * 1000, 1),
+                               "zone": int(zone.sum()), "texel_hair": int(hair.sum()), "off": int((off > 0.5).sum())}
 
 LOW_RATIO = 0.06            # the low copy (posing, framing, ground contact): this share of the triangles
 
@@ -597,6 +599,8 @@ def build(log=print):
            "skull": np.array(hh + (ht - hh) * 0.4),
            "pits": [(np.array([sg * (Sn[0] - PIT[0][0]), Sn[1] + PIT[0][1], Sn[2] - PIT[0][2]]), np.array(PIT[1]))
                     for s, sg in SIDES]}
+    log("ctx", {k: (np.round(v, 3).tolist() if isinstance(v, np.ndarray) else v) for k, v in ctx.items() if k != "pits"},
+        "mouth", np.round(Mmp[9], 3).tolist())
     Wv, names, Q, info = _transfer(ob, X, Np, tris, W, order, head_bones, ctx)
     log("transfer", info)
     # the rest pose becomes the model's; the ponytail chain hangs from the head
