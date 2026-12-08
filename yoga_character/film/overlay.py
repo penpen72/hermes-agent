@@ -20,7 +20,7 @@ POSES = [
     (32.6, 37.3, "04", "三角式", "Trikonasana · Triangle", "側身延展，視線望向上方的手"),
     (38.9, 45.1, "05", "下犬式", "Adho Mukha Svanasana · Downward Dog", "臀部推向天花板，腳跟沉向地面"),
 ]
-TITLE = (0.7, 4.3)
+TITLE = (0.6, 3.7)
 OUTRO = (53.0, 59.0)
 
 def ease(x): x = min(max(x, 0.0), 1.0); return x * x * (3 - 2 * x)

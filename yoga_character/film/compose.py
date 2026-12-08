@@ -10,7 +10,7 @@ SRC = os.path.join(V, sys.argv[2] if len(sys.argv) > 2 else "frames")
 # (shot, t0, t1); consecutive shots either cut (t1 == next t0) or dissolve over [next t0, t1]
 EDIT = [("A", 3.6, 9.5), ("B", 9.5, 15.0), ("C", 15.0, 23.5), ("D", 22.5, 30.0), ("E", 30.0, 38.5),
         ("F", 37.5, 46.5), ("G", 45.5, 53.5)]
-FADE_IN = (3.6, 5.4); FADE_OUT = (51.6, 53.4)
+FADE_IN = (3.8, 5.8); FADE_OUT = (51.6, 53.4)
 
 def sm(x): x = min(max(x, 0.0), 1.0); return x * x * (3 - 2 * x)
 
