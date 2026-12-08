@@ -189,10 +189,12 @@ def ik(limb, target, pole, want_mid=None):
     r = rig(); bone, chain = LIMB[limb]
     # the "02" bones are twist segments inside the thigh/shin/upper arm/forearm: they must not bend,
     # otherwise the IK folds the limb in the middle and it looks like an extra joint
-    side = limb[-1]
+    # (the complete model lets them twist: with every twist at the hip, warrior II's front thigh, turned out 90
+    # degrees, pinched to a bow tie where it meets the pelvis; the assembled body's poses were tuned locked)
+    side = limb[-1]; twist_free = skin() != "Body"
     for tb in ({"arm": ("upperarm02", "lowerarm02"), "leg": ("upperleg02", "lowerleg02")}[limb[:3]]):
         pbt = r.pose.bones[tb + "." + side]
-        pbt.lock_ik_x = pbt.lock_ik_y = pbt.lock_ik_z = True
+        pbt.lock_ik_x = pbt.lock_ik_z = True; pbt.lock_ik_y = not twist_free
     t = _empty(limb, target); p = _empty(limb + "_pole", pole)
     c = r.pose.bones[bone].constraints.new("IK"); c.target = t; c.chain_count = chain
     c.pole_target = p; c.use_tail = True
