@@ -73,6 +73,8 @@ NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), rad
                      # above the surface at the root and at the tie; roots are 1 + nape times as dense under the
                      # occiput; wander = sideways amplitude
 BRA_LIFT = 0.0015    # the GLB's bra stands this far off our skin
+LIPS = (0.09, 0.057, 0.003)   # the lips lie this far under our eyes (m), their box grown by this (_mouth)
+BRA_SMOOTH = (10, 0.5, -0.53)   # Taubin passes over the GLB's bra (lambda, mu: smoothing without shrinking)
 STRAY_OFF = 0.0065   # half-faded GLB vertices further than this off our pressed skin are faded out
 BRA_TEXEL = (-0.02, 0.01)   # texel blue minus green (linear): skin below, the bra's pink above (bra edge zone alpha)
 EDGE_DEPTH = 0.0015  # our skin under the bra edge's cut-out triangles: this far under them (it shows through them)
@@ -87,6 +89,7 @@ PONYTAIL_OFF = 0.115     # (our head's size) GLB hair behind its head, further t
 HAIR_LUMA = 0.30         # GLB texture darker than this is hair
 BANG_LAYER = (0.0015, 0.03, 0.015, 0.04, 0.07)   # the bangs: GLB surface 1.5-30 mm behind a vertex towards the head's
                          # centre, above the eyes by 1.5 cm, 4 cm in front of the centre, within 7 cm of the middle
+BANG_SIDES = (0.055, 0.09, -0.005)   # and by the temples, 5.5-9 cm out (past the eyes' corners), from 5 mm under them
 BANG_LIGHT = (0.08, 0.20)    # texel luminance (linear) from which their undersides are darkened, to which fully
 HAIR_SHINE = dict(luma=(0.06, 0.15), roughness=0.72, specular=0.2)     # the GLB's hair: duller than its skin
 HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
@@ -178,21 +181,32 @@ def _segment(ai, rig, co):
     if "piece" not in d: os.remove(out); return _segment(ai, rig, co)     # written before pieces were added
     return d["label"], d["sdist"], d["piece"]
 
-def _clean_texture(ai, node):
-    """The GLB's base colour without the hair-brown slivers along its islands' edges on the body (ai_texture.py, cached
-    in ai_ref/ with the key of the triangles kept and of the script)."""
+def _mouth(me, ez):
+    """The GLB's lips (rest, the rig's space; ez: our eyes' height): lip-red texels LIPS[0]-LIPS[1] under the eyes
+    (the nostrils, as red, are higher), as a box grown by LIPS[2]. Returns (low, high) corners."""
+    co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    rgb = _vertex_rgb(me); lo_z, hi_z, grow = LIPS
+    lip = (rgb[:, 0] - rgb[:, 1] > 0.3) & (rgb[:, 0] > 0.6) & (co[:, 2] > ez - lo_z) & (co[:, 2] < ez - hi_z) & (np.abs(co[:, 0]) < 0.04)
+    lip &= co[:, 1] < np.percentile(co[lip, 1], 50) + 0.02                          # the face's front, not inside the mouth
+    p = co[lip]; return np.percentile(p, 0.5, 0) - grow, np.percentile(p, 99.5, 0) + grow
+
+def _clean_texture(ai, node, ez):
+    """The GLB's base colour without the hair-brown slivers along its islands' edges on the body and the lips
+    (ai_texture.py, cached in ai_ref/ with the key of the triangles kept and of the script)."""
     me = ai.data
     uv = np.empty(len(me.loops) * 2, np.float32); me.uv_layers.active.data.foreach_get("uv", uv)
     vi = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", vi)
     B = bpy.data.objects["Rig"].data.bones; z_sh = max(B["upperarm01." + s].head_local.z for s in "LR")
     z = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get("co", z)      # rest, the rig's space
     low = z[2::3][vi].reshape(-1, 3).max(1) < z_sh + 0.02                             # triangles (the GLB has no others)
-    key = hashlib.sha1(uv.tobytes() + low.tobytes() + open(TEXTURE, "rb").read()).hexdigest()[:16]
+    lo, hi = _mouth(me, ez); P = z.reshape(-1, 3)[vi]
+    mouth = np.all((P > lo) & (P < hi), 1).reshape(-1, 3).all(1)
+    key = hashlib.sha1(uv.tobytes() + low.tobytes() + mouth.tobytes() + open(TEXTURE, "rb").read()).hexdigest()[:16]
     src, out = os.path.join(ai_face.REF, "texture.png"), os.path.join(ai_face.REF, "texture_clean.png")
     if not os.path.exists(src):
         c = node.image.copy(); c.filepath_raw = src; c.file_format = "PNG"; c.save(); bpy.data.images.remove(c)
     if not os.path.exists(out) or open(out + ".key").read() != key:
-        tri = os.path.join(ai_face.REF, "uv.npz"); np.savez(tri, uv=uv.reshape(-1, 3, 2), tri=vi.reshape(-1, 3), low=low)
+        tri = os.path.join(ai_face.REF, "uv.npz"); np.savez(tri, uv=uv.reshape(-1, 3, 2), tri=vi.reshape(-1, 3), low=low, mouth=mouth)
         subprocess.run(["uv", "run", "-q", "--with", "numpy>=1.26,<3", "--with", "scipy>=1.11,<2", "--with", "pillow>=10,<12",
                         "python", "-I", TEXTURE, tri, src, out], check=True)
         os.remove(tri); open(out + ".key", "w").write(key)
@@ -848,11 +862,13 @@ def _tint_bangs(am, hc, ez, tree, bs):
     undersides and the webs between them: cream streaks in the fringe. Above the brows and in front of the head, a
     vertex with the GLB's surface just behind it (towards the head's centre: BANG_LAYER) is hair (point attribute
     'bangtint'); there texels as light as the skin are multiplied to the fringe's own dark brown, by how light they are.
+    So are the side locks by the temples (BANG_SIDES: there they read as a grey haze).
     The forehead seen between the strands has nothing behind it and keeps its colour. Rest pose, the rig's space."""
     co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3); hc = np.array(hc)
     near, reach, above, ahead, half = BANG_LAYER
-    lay = np.zeros(len(co))
-    for i in np.nonzero((co[:, 1] < hc[1] - ahead) & (co[:, 2] > ez + above) & (np.abs(co[:, 0]) < half))[0]:
+    lay = np.zeros(len(co)); ax = np.abs(co[:, 0]); s0, s1, side_z = BANG_SIDES
+    mid = (co[:, 2] > ez + above) & (ax < half); sides = (co[:, 2] > ez + side_z) & (ax > s0) & (ax < s1)
+    for i in np.nonzero((co[:, 1] < hc[1] - ahead) & (mid | sides))[0]:
         p = Vector(co[i]); d = (Vector(hc) - p).normalized()
         lay[i] = tree.ray_cast(p + d * near, d, reach)[0] is not None
     lay = _surface_blur(am, co, lay, 3)
@@ -992,6 +1008,33 @@ def _bra_panels(body, am, rig, skin):
     nt.nodes["BraPanelColor"].inputs[7].default_value = (*lin, 1)
     return out
 
+def _smooth_bra(am):
+    """The GLB's bra had pits, a vertex or a few 0.5-2 mm under their neighbours: dark specks on the cups in any light
+    (the texture there is clean). Taubin-smoothed (BRA_SMOOTH) where it is surely bra and opaque, its texture seams
+    welded, and its loops' normals blended to the smoothed surface's. Rest pose. Returns the vertices moved over 0.1 mm."""
+    co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    w = _smooth((_get_attr(am, "isbra") - 0.5) / 0.3) * _smooth((_get_attr(am, "aifade") - 0.9) / 0.1)
+    _, first, inv = np.unique(np.round(co / 2e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    inv = inv.ravel(); m = inv.max() + 1
+    ed = np.empty(len(am.edges) * 2, np.int64); am.edges.foreach_get("vertices", ed); e = inv[ed.reshape(-1, 2)]
+    e = np.unique(np.sort(e[e[:, 0] != e[:, 1]], 1), axis=0); a, b = np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]]
+    deg = np.maximum(np.bincount(a, minlength=m), 1); wv = np.bincount(inv, weights=w, minlength=m) / np.bincount(inv, minlength=m)
+    V = co[first].copy(); n, lam, mu = BRA_SMOOTH
+    for _ in range(n):
+        for f in (lam, mu):
+            avg = np.stack([np.bincount(a, weights=V[b, k], minlength=m) for k in range(3)], 1) / deg[:, None]
+            V += (f * wv)[:, None] * (avg - V)
+    new = V[inv]; moved = int((np.linalg.norm(new - co, axis=1) > 1e-4).sum())
+    am.vertices.foreach_set("co", new.ravel()); am.update()
+    vn = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("normal", vn); vn = vn.reshape(-1, 3)
+    gn = np.stack([np.bincount(inv, weights=vn[:, k], minlength=m) for k in range(3)], 1)
+    gn /= np.maximum(np.linalg.norm(gn, axis=1), 1e-9)[:, None]
+    vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi)
+    am.calc_normals_split(); ln = np.empty(len(am.loops) * 3); am.loops.foreach_get("normal", ln); ln = ln.reshape(-1, 3)
+    wl = w[vi][:, None]; ln = ln * (1 - wl) + gn[inv[vi]] * wl; ln /= np.linalg.norm(ln, axis=1)[:, None]
+    am.normals_split_custom_set(ln.tolist()); am.update()
+    return moved
+
 def _lift_bra(am, body, to_rig):
     """The GLB's bra stands BRA_LIFT off our skin (rest pose, along our surface's normal; by how surely it is bra), as
     fabric does. Its narrow straps lay on the skin: over the shoulders only a vertex or two of ours fit under one, and
@@ -1102,7 +1145,7 @@ def attach(ai, hf):
     at = nt.nodes.get("AIFade") or nt.nodes.new("ShaderNodeAttribute"); at.name = "AIFade"; at.attribute_name = "aifade"
     nt.links.new(_bra_cut_alpha(nt, at.outputs["Fac"]), bs.inputs["Alpha"]); mat.blend_method = "HASHED"
     bs.inputs["Roughness"].default_value = 0.55
-    _clean_texture(ai, bs.inputs["Base Color"].links[0].from_node)
+    _clean_texture(ai, bs.inputs["Base Color"].links[0].from_node, mhlib.eye_level(body)[0])
     _hair_shine(bs)
     shelf = _flatten_nape_shelf(am, rig)
     to_rig = rig.matrix_world.inverted(); hc = to_rig @ Vector(hf["head_c"])
@@ -1118,6 +1161,7 @@ def attach(ai, hf):
     # what the opaque GLB covers (rest pose: both in the rig's rest space): along each of our vertices' normals, the
     # GLB's surface within COVER_NEAR is opaque. (Testing for nearby opaque GLB vertices instead hid our shoulder next
     # to the GLB's bra strap, where the GLB's own skin had faded out and been deleted: a hole showing its inside.)
+    smoothed = _smooth_bra(am)
     lifted = _lift_bra(am, body, to_rig)
     fade = _get_attr(am, "aifade")
     vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi)
@@ -1142,7 +1186,7 @@ def attach(ai, hf):
     for i in np.nonzero(above)[0]: above[i] = face_cover[tree.find_nearest(Vector(Pr[i]))[2]] > 0.99  # opaque: beside
     above = _shrink(body.data, above, COVER_RINGS)          # the straps its skin is gone, and our shoulders showed a hole
     lg = bpy.data.objects.get("Leggings")
-    info = {"nape_shelf": shelf, "top_strands_settled": settled, "nape_tinted": nape, "bangs_tinted": bangs, "bra_lifted": lifted, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above, shallow=edge_face)}}
+    info = {"nape_shelf": shelf, "top_strands_settled": settled, "nape_tinted": nape, "bangs_tinted": bangs, "bra_smoothed": smoothed, "bra_lifted": lifted, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above, shallow=edge_face)}}
     if lg is not None: info["conformed"]["Leggings"] = _conform(lg, tree, face_fade, to_rig, np.zeros(len(lg.data.vertices), bool), shallow=edge_face)
     hidden = set(covered(body)) | set(np.nonzero(above)[0].tolist()) | set(mhlib.covered_by(body, ["Leggings"]))
     info["body_masked"] = _mask(body, "covered", sorted(hidden))
