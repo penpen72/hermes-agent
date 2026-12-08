@@ -79,6 +79,7 @@ NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), rad
                      # above the surface at the root and at the tie; roots are 1 + nape times as dense under the
                      # occiput; wander = sideways amplitude
 BRA_LIFT = 0.0015    # the GLB's bra stands this far off our skin
+STRAP_LIFT = 0.0025  # ... and its straps over the shoulders this much further
 LIP_SEAM = dict(front=0.004, mid=0.003, split=0.62, rise=1.5, fade=(0.85, 1.05))   # the lips' meeting line: drawn on their
 # front (texels' median depth + front), at the middle (within `mid`) `split` of the way up from the lower lip's edge
 # to the upper's (the lower lip is the fuller), rising to the corners as |x|^rise, faded out from fade[0] to fade[1]
@@ -101,8 +102,9 @@ BANG_LAYER = (0.0015, 0.03, 0.015, 0.04, 0.07)   # the bangs: GLB surface 1.5-30
                          # centre, above the eyes by 1.5 cm, 4 cm in front of the centre, within 7 cm of the middle
 BANG_SIDES = (0.055, 0.09, -0.005)   # and by the temples, 5.5-9 cm out (past the eyes' corners), from 5 mm under them
 BANG_LIGHT = (0.08, 0.20)    # texel luminance (linear) from which their undersides are darkened, to which fully
-HAIR_SHINE = dict(luma=(0.06, 0.15), roughness=0.72, specular=0.2, tint=(0.80, 0.55, 0.40))     # the GLB's hair:
-# duller than its skin, its highlight tinted warm brown (untinted, the top of the head lit by the sky read as a grey shell)
+HAIR_SHINE = dict(luma=(0.06, 0.15), roughness=0.72, specular=0.2, tint=(0.80, 0.55, 0.40), saturation=1.5)   # the GLB's
+# hair: duller than its skin, its highlight tinted warm brown, its colour 1.5x as saturated (the top of the head lit by
+# the sky read as a grey shell, greyer than the red-brown bangs)
 HAIR_COLOR = dict(melanin=0.80, redness=0.55)   # our ponytail re-coloured to the GLB's darker brown
 CLOSE_R = 0.12           # (our head's size) openings in the GLB this close to its head's centre, behind it, are closed
 DOME_RELAX = 60         # smoothing steps for the domes
@@ -250,7 +252,7 @@ def _clean_texture(ai, node, ez):
 def _hair_shine(bs):
     """The GLB's hair is a sculpted surface: with the skin's roughness and specular it shone grey, like a helmet.
     Texels as dark as its hair (linear luminance from HAIR_SHINE["luma"][0], all hair, to [1], none) get a rougher,
-    weaker, warm-tinted highlight."""
+    weaker, warm-tinted highlight and a more saturated colour."""
     nt = bs.id_data; tex = bs.inputs["Base Color"].links[0].from_node; P = HAIR_SHINE
     def node(kind, name, src, dst, lo, hi):
         n = nt.nodes.get(name) or nt.nodes.new(kind); n.name = name; n.clamp = True
@@ -266,6 +268,10 @@ def _hair_shine(bs):
     st = nt.nodes.get("HairSpecTint") or nt.nodes.new("ShaderNodeMix"); st.name = "HairSpecTint"; st.data_type = "RGBA"
     st.inputs[6].default_value = (1, 1, 1, 1); st.inputs[7].default_value = (*P["tint"], 1)
     nt.links.new(hm.outputs[0], st.inputs[0]); nt.links.new(st.outputs[2], bs.inputs["Specular Tint"])
+    hs = nt.nodes.get("HairSat") or nt.nodes.new("ShaderNodeHueSaturation"); hs.name = "HairSat"
+    if bs.inputs["Base Color"].links[0].from_node == tex:
+        nt.links.new(tex.outputs["Color"], hs.inputs["Color"]); nt.links.new(hs.outputs["Color"], bs.inputs["Base Color"])
+    nt.links.new(hm.outputs[0], hs.inputs["Fac"]); hs.inputs["Saturation"].default_value = P["saturation"]
 
 def _head_frame(ai, rig, body):
     """The face transform (GLB -> ours) and, through it, the GLB's head centre and chin (world)."""
@@ -1110,14 +1116,17 @@ def _lift_bra(am, body, to_rig):
     """The GLB's bra stands BRA_LIFT off our skin (rest pose, along our surface's normal; by how surely it is bra), as
     fabric does. Its narrow straps lay on the skin: over the shoulders only a vertex or two of ours fit under one, and
     our subdivided surface rose from them to the free ones beside it through the strap's outer edge (skin-coloured
-    patches and flaps on the strap's top)."""
+    patches and flaps on the strap's top). Over the shoulders, above the shoulder joints, the straps stand STRAP_LIFT
+    further off (the shoulder's skin still showed through the strap's top in a notch, 1 mm proud of it)."""
     from mathutils.bvhtree import BVHTree
     w = _smooth((_get_attr(am, "isbra") - 0.3) / 0.4); idx = np.nonzero(w > 0.01)[0]
     co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    B = bpy.data.objects["Rig"].data.bones; z_sh = max(B["upperarm01." + s].head_local.z for s in "LR")
+    lift = BRA_LIFT + STRAP_LIFT * _smooth((co[:, 2] - z_sh) / 0.03)
     bm = bmesh.new(); bm.from_mesh(body.data); bm.transform(to_rig @ body.matrix_world); tree = BVHTree.FromBMesh(bm); bm.free()
     for i in idx:
         q, n, _, _ = tree.find_nearest(Vector(co[i]))
-        if q is not None: co[i] += np.array(n) * BRA_LIFT * w[i]
+        if q is not None: co[i] += np.array(n) * lift[i] * w[i]
     am.vertices.foreach_set("co", co.ravel()); am.update()
     return len(idx)
 
