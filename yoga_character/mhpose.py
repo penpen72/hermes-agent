@@ -4,6 +4,16 @@ from mathutils import Vector, Matrix, Quaternion
 
 def rig(): return bpy.data.objects["Rig"]
 
+def skin():
+    """The mesh the poses are measured on: the complete model's low copy (full_model.py) or the assembled body."""
+    return "HeroLow" if rig().get("model") == "Hero" and "HeroLow" in bpy.data.objects else "Body"
+
+def _rest_curl():
+    """The rest pose's own finger curl: the complete model was rigged with relax_hands(1.0) fingers."""
+    if skin() == "Body": return 0.0, 0.0
+    import full_model
+    return full_model.REST_CURL, 0.5 * full_model.REST_CURL
+
 def reset():
     r = rig()
     for pb in r.pose.bones:
@@ -13,7 +23,7 @@ def reset():
         if o.name.startswith("IKT_"): bpy.data.objects.remove(o, do_unlink=True)
     r.location = (0, 0, r.get("base_z", 0.0))
     bpy.context.view_layer.update()
-    if SMILE_ON: smile()
+    if SMILE_ON and skin() == "Body": smile()   # the complete model's face is sculpted with its smile
 
 SMILE = {  # closed-mouth smile at full strength. bone: (dx outward, dy back, dz up) in metres, mirrored for .R
     "oris03": (0.0035, 0.0030, 0.0072),         # upper-lip corner
@@ -135,9 +145,10 @@ def wpos(name, end="head"):
     r = rig(); pb = r.pose.bones[name]
     return r.matrix_world @ (pb.head if end == "head" else pb.tail)
 
-def set_dirs(dirs):
-    """World directions for bones (y-axis). Others keep their pose relative to their parent."""
-    r = rig(); arm = r.data; delta = {}
+def set_dirs(dirs, rots=None):
+    """World directions for bones (y-axis). Others keep their pose relative to their parent. `rots`: bone -> world
+    rotation (Quaternion) applied to it, and so to its children, before their directions."""
+    r = rig(); arm = r.data; delta = {}; rots = rots or {}
     q = [b for b in arm.bones if b.parent is None]; seq = []
     while q:
         b = q.pop(0); seq.append(b); q.extend(b.children)
@@ -148,6 +159,7 @@ def set_dirs(dirs):
         else:
             head = rest.translation.copy(); Rp = Quaternion()
         R = Rp
+        if b.name in rots: R = rots[b.name] @ R
         if b.name in dirs:
             cur = Rp @ (rest.to_3x3() @ Vector((0, 1, 0))).normalized()
             R = cur.rotation_difference(Vector(dirs[b.name]).normalized()) @ Rp
@@ -270,14 +282,14 @@ _CURL_SIGN = {}
 
 def relax_hands(curl=1.0, thumb=0.5):
     """Natural relaxed fingers: each finger joint flexes toward the palm (sign found per bone once)."""
-    r = rig()
+    r = rig(); c0, t0 = _rest_curl()
     for side in ("L", "R"):
         for f in range(1, 6):
             for j, base in ((1, 12), (2, 18), (3, 14)):
                 n = "finger%d-%d.%s" % (f, j, side)
                 if n not in r.pose.bones: continue
                 pb = r.pose.bones[n]; pb.rotation_mode = "XYZ"
-                ang = math.radians(base * (thumb if f == 1 else curl) * (1.0 + 0.12 * (f - 2)))
+                ang = math.radians(base * ((thumb - t0) if f == 1 else (curl - c0)) * (1.0 + 0.12 * (f - 2)))
                 if n not in _CURL_SIGN:
                     # palm side = toward the middle of the hand's own palm normal: test which sign closes the hand
                     tip0 = r.matrix_world @ pb.tail
@@ -302,7 +314,7 @@ def relax_hands(curl=1.0, thumb=0.5):
                     pb.rotation_euler.z = math.radians(a); bpy.context.view_layer.update()
                     return (tip.tail - mid.tail).length
                 _CURL_SIGN[key] = 1.0 if gap(8) < gap(-8) else -1.0
-            pb.rotation_euler.z = _CURL_SIGN[key] * math.radians(deg) * min(1.0, curl)
+            pb.rotation_euler.z = _CURL_SIGN[key] * math.radians(deg) * (min(1.0, curl) - min(1.0, c0))
     # the thumb in by the index finger: in the rest pose it stands well off it, and the hanging hand read as a claw
     for side in ("L", "R"):
         pb = r.pose.bones.get("finger1-1." + side); tip = r.pose.bones.get("finger1-3." + side)
@@ -315,18 +327,27 @@ def relax_hands(curl=1.0, thumb=0.5):
                 bpy.context.view_layer.update(); d = (tip.tail - idx.head).length
                 setattr(pb.rotation_euler, ax, old); return d
             _CURL_SIGN[key] = min(((ax, sg) for ax in "yz" for sg in (1.0, -1.0)), key=lambda t: gap(t[0], 10 * t[1]))
-        ax, sg = _CURL_SIGN[key]; setattr(pb.rotation_euler, ax, sg * math.radians(THUMB_IN) * min(1.0, curl))
+        ax, sg = _CURL_SIGN[key]; setattr(pb.rotation_euler, ax, sg * math.radians(THUMB_IN) * (min(1.0, curl) - min(1.0, c0)))
     bpy.context.view_layer.update()
+
+def _points(name):
+    import numpy as np
+    dg = bpy.context.evaluated_depsgraph_get(); ob = bpy.data.objects[name].evaluated_get(dg); me = ob.to_mesh()
+    P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", P); P = P.reshape(-1, 3)
+    M = ob.matrix_world; P = P @ np.array(M.to_3x3()).T + np.array(M.translation); ob.to_mesh_clear()
+    return P
 
 def ground():
     r = rig(); bpy.context.view_layer.update()
-    dg = bpy.context.evaluated_depsgraph_get()
-    ob = bpy.data.objects["Body"].evaluated_get(dg); me = ob.to_mesh()
-    mz = min((ob.matrix_world @ v.co).z for v in me.vertices); ob.to_mesh_clear()
+    mz = float(_points(skin())[:, 2].min())
     r.location.z -= mz
     for o in bpy.data.objects:
         if o.name.startswith("IKT_"): o.location.z -= mz
     bpy.context.view_layer.update()
+    if skin() != "Body":
+        import full_model
+        full_model.on_pose()                # the ponytail hangs for this pose
+        return mz
     import mhlib
     mhlib.style_ponytail()                 # every pose ends here: let the ponytail hang for this pose
     mhlib.relay_bound_curves()             # and lay the hair bound to the AI head's surface onto it
@@ -334,12 +355,8 @@ def ground():
     ai_body.panel_light(r)                 # the bra panel's colour for how the arms lie over it
     return mz
 
-def lowest(names=("Body",)):
-    dg = bpy.context.evaluated_depsgraph_get(); out = {}
-    for n in names:
-        ob = bpy.data.objects[n].evaluated_get(dg); me = ob.to_mesh()
-        out[n] = min((ob.matrix_world @ v.co).z for v in me.vertices); ob.to_mesh_clear()
-    return out
+def lowest(names=None):
+    return {n: float(_points(n)[:, 2].min()) for n in (names or (skin(),))}
 
 def drop_root(dz):
     r = rig(); pb = r.pose.bones["root"]
@@ -398,10 +415,8 @@ def downdog():
     best = None
     for tilt in range(34, 62, 2):
         reset(); _downdog(tilt)
-        lo = lowest(("Body",))
-        dg = bpy.context.evaluated_depsgraph_get(); ob = bpy.data.objects["Body"].evaluated_get(dg); me = ob.to_mesh()
-        pts = [ob.matrix_world @ v.co for v in me.vertices]; ob.to_mesh_clear()
-        hand = min(p.z for p in pts if p.y < -0.45); foot = min(p.z for p in pts if p.y > 0.15)
+        P = _points(skin())
+        hand = float(P[P[:, 1] < -0.45, 2].min()); foot = float(P[P[:, 1] > 0.15, 2].min())
         if best is None or abs(hand - foot) < best[0]: best = (abs(hand - foot), tilt)
     reset(); _downdog(best[1]); ground()
     return best
@@ -412,7 +427,8 @@ def _downdog(tilt):
     along = lambda deg: (0, -math.cos(a + math.radians(deg)), -math.sin(a + math.radians(deg)))
     n1, n2, n3, hd = DOWNDOG["neck"]          # the neck and head in line with the arms: the head between them, the crown
     set_dirs({"spine05": spine, "spine04": spine, "spine03": spine, "spine02": spine, "spine01": spine,     # to the floor
-              "neck01": along(n1), "neck02": along(n2), "neck03": along(n3), "head": along(hd)})
+              "neck01": along(n1), "neck02": along(n2), "neck03": along(n3), "head": along(hd)},
+             _pelvis_tilt(spine, DOWNDOG["pelvis"]))
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R"); hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
     arm_dir = Vector(spine).normalized()
     reach = 0.56
@@ -427,14 +443,24 @@ def _downdog(tilt):
     ik("leg.L", fL, (hipL.x, hipL.y - 0.6, hipL.z - 0.3)); ik("leg.R", fR, (hipR.x, hipR.y - 0.6, hipR.z - 0.3))
     flat_foot("L", (0.05, -1.0), -DOWNDOG["heel_lift"]); flat_foot("R", (-0.05, -1.0), -DOWNDOG["heel_lift"])   # heels to the floor
 
-DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=-0.6)
-# neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
-# 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (< 0 straightens)
+def _pelvis_tilt(spine, share):
+    """The pelvis turned with the torso (the complete model only): `share` of the lower spine's turn from its rest
+    direction goes to the root, so the hips flex at the hip joints. The assembled body's poses were tuned without it;
+    on the complete model the torso folding over an upright pelvis tore the buttocks' cleft and the groin open."""
+    if skin() == "Body" or not share: return None
+    b = rig().data.bones["spine05"]; rest = (rig().matrix_world.to_3x3() @ b.y_axis).normalized()
+    q = rest.rotation_difference(Vector(spine).normalized())
+    return {"root": Quaternion().slerp(q, share)}
 
-TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0)
+DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=-0.6, pelvis=1.0)
+# neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
+# 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (< 0 straightens);
+# pelvis: _pelvis_tilt's share
+
+TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0, pelvis=0.6)
 # head: the head bone's direction; shin: how far up the shin (ankle 0, knee 1) the lower hand may rest, the arms in one
 # line where they can be; palm: the hand bone this far in front of the shin's surface; look: head turn toward the top
-# hand (deg)
+# hand (deg); pelvis: _pelvis_tilt's share
 WARRIOR2_FINGERS = -0.15
 BACK_FOOT = (0.8, -1.0)    # warrior II / triangle back foot heading: turned in ~40 degrees (at 15 it pointed at the
                            # front camera, foreshortened to its toes, and read as standing on tiptoe)
@@ -461,7 +487,8 @@ def triangle():
     drop = 0.16; drop_root(drop)
     set_dirs({"spine05": (0.62, 0, 0.78), "spine04": (0.86, 0, 0.51), "spine03": (0.95, 0, 0.30),
               "spine02": (0.98, 0, 0.18), "spine01": (0.99, 0, 0.12),
-              "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": TRIANGLE["head"]})
+              "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": TRIANGLE["head"]},
+             _pelvis_tilt((0.62, 0, 0.78), TRIANGLE["pelvis"]))
     hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
     aL = Vector((hipL.x + 0.50, -0.02, 0.075)); aR = Vector((hipR.x - 0.50, 0.0, 0.075))
     ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
@@ -539,7 +566,15 @@ STAND = dict(foot_x=0.100, toe_out=0.20, hand_x=0.215, hand_drop=0.045, shoulder
 POSES = {"stand": stand, "tadasana": tadasana, "mountain": mountain, "tree": tree, "warrior2": warrior2, "downdog": downdog, "triangle": triangle}
 
 def frame_and_render(path, ang, elev=4, pad=1.12, res=(900, 900), samples=96):
-    sc = bpy.context.scene; pts = []; body = bpy.data.objects["Body"]
+    sc = bpy.context.scene
+    if skin() != "Body":
+        P = _points(skin()); lo = Vector(P.min(0)); hi = Vector(P.max(0))
+    else:
+        lo, hi = _assembled_bounds()
+    _frame_render(path, lo, hi, ang, elev, pad, res, samples)
+
+def _assembled_bounds():
+    pts = []; body = bpy.data.objects["Body"]
     off = [(m, m.show_viewport) for m in body.modifiers if m.type == "MASK"]
     for m, _ in off: m.show_viewport = False    # the whole body: masked where clothes or the AI model cover it (in
     bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()     # downward dog the hips were cut off)
@@ -557,6 +592,10 @@ def frame_and_render(path, ang, elev=4, pad=1.12, res=(900, 900), samples=96):
         pts += [R @ Vector(p) for p in P.reshape(-1, 3)[::97]]
     lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
     hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+    return lo, hi
+
+def _frame_render(path, lo, hi, ang, elev, pad, res, samples):
+    sc = bpy.context.scene
     c = (lo + hi) / 2
     a, e = math.radians(ang), math.radians(elev)
     view = Vector((math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)))

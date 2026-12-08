@@ -80,7 +80,7 @@ def breathe(st, t, amount=1.0):
     return out
 
 def lowest_body():
-    dg = bpy.context.evaluated_depsgraph_get(); ob = bpy.data.objects["Body"].evaluated_get(dg); me = ob.to_mesh()
+    dg = bpy.context.evaluated_depsgraph_get(); ob = bpy.data.objects[mhpose.skin()].evaluated_get(dg); me = ob.to_mesh()
     import numpy as np
     co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co); ob.to_mesh_clear()
     M = np.array(ob.matrix_world); co = co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
@@ -92,6 +92,9 @@ def settle(ground=True):
         mz = lowest_body(); r = rig(); r.location.z -= mz; bpy.context.view_layer.update()
 
 def hair(full=True):
+    if mhpose.skin() != "Body":                         # the complete model: its ponytail is a bone chain
+        import full_model
+        full_model.on_pose(); return
     if full: mhlib.style_ponytail()
     mhlib.relay_bound_curves()
     import ai_body
@@ -152,7 +155,8 @@ def triangle_wide():
     mhpose.reset()
     mhpose.set_dirs({"spine05": (0.62, 0, 0.78), "spine04": (0.86, 0, 0.51), "spine03": (0.95, 0, 0.30),
                      "spine02": (0.98, 0, 0.18), "spine01": (0.99, 0, 0.12),
-                     "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": T["head"]})
+                     "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": T["head"]},
+                    mhpose._pelvis_tilt((0.62, 0, 0.78), T["pelvis"]))
     b = rig().data.bones
     reach = {s: 0.992 * sum((b[n + s].tail_local - b[n + s].head_local).length
                             for n in ("upperleg01.", "upperleg02.", "lowerleg01.", "lowerleg02.")) for s in "LR"}

@@ -1,0 +1,668 @@
+"""The complete character from one AI-generated model (ai_ref/full_result.glb: head to toe in one closed, textured mesh,
+about 525k triangles and one 4K texture, no skeleton), skinned to the MakeHuman rig. It replaces the assembled character
+(MakeHuman body and cloth shells, the AI upper body, curve hair), which stays in the file, hidden.
+
+build():
+1. Import, scale and place it (`_place`): uniform scale from MediaPipe Pose's eyes-to-ankles height on both characters
+   (front and side orthographic renders), feet on the floor, hips over ours.
+2. Joints (`_targets`): MediaPipe on the model plus, per joint, the offset between our rig's bone and MediaPipe's landmark on
+   our own character (on ours, MediaPipe's knee is 4 cm above the rig's knee). Knees, ankles, elbows and wrists are then
+   centred in the limb's cross-section. Hands and feet: ICP (with scale) of our posed hand/foot onto the model's
+   (`_icp`); head: face landmarks lifted onto both faces (Umeyama).
+3. The rig is posed like the model (`_pose_like`: arms down, palms in, feet turned out, fingers relaxed), and every bone's
+   posed frame is moved onto the model (`_new_frames`): chain bones re-aimed between the joints, hand/foot/head bones by
+   their similarity, the torso by an affine map (hips and shoulders), neck/clavicles/pelvis blended between them.
+4. Weights (`_transfer`): our body in that pose, corrected by the same per-bone maps, lies on the model (a proxy); every
+   model vertex takes the MakeHuman weights of the nearest proxy point whose normal agrees (so the inside of the arm does
+   not take the torso's). Hair (brown texels above the shoulders, or anything well off the body there) follows the head;
+   face bones are merged into the head (the face is sculpted with its expression). Smoothed over the model's surface.
+5. The rig's rest pose becomes the model's own pose (edit bones := the new frames), so the model is undeformed at rest.
+   The old rest is kept (ai_ref/full_fit.json and the text block `old_rest.json`); restore_old_rest() brings it back.
+
+mhpose's poses work unchanged on the new rest (IK targets and world directions); relax_hands() curls relative to the
+model's own relaxed fingers (`REST_CURL`).
+"""
+import bpy, bmesh, json, math, os
+import numpy as np
+from mathutils import Vector, Matrix
+from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GLB = os.path.join(HERE, "ai_ref", "full_result.glb")
+CACHE = os.path.join(HERE, "ai_ref", "full_fit.json")
+NAME = "Hero"
+RES = 840
+SIDES = (("L", 1.0), ("R", -1.0))
+# MediaPipe Pose landmark ids (left side; the right one is id + 1) and the rig bone whose head is that joint
+LM = {"sh": 11, "el": 13, "wr": 15, "pk": 17, "ix": 19, "th": 21, "hip": 23, "kn": 25, "an": 27, "he": 29, "ft": 31}
+JOINT_BONE = {"sh": "upperarm01", "el": "lowerarm01", "wr": "wrist", "hip": "upperleg01", "kn": "lowerleg01", "an": "foot"}
+ARM = ("upperarm01", "upperarm02", "lowerarm01", "lowerarm02")
+LEG = ("upperleg01", "upperleg02", "lowerleg01", "lowerleg02")
+SLICE = {"el": 0.040, "wr": 0.035, "kn": 0.070, "an": 0.060}   # limb joints centred in the cross-section within this radius
+HAIR_GAP = (0.012, 0.022)   # above the shoulders, a model vertex this far (m) off the fitted body is hair (blend range)
+HAIR_LOW = 0.10             # brown texels count as hair from this far below the shoulder joints up
+HAIR_TEXEL = (0.6, 0.45, 1.08)   # hair-brown texel (sRGB): value below, saturation above, green over blue (pink has g ~ b)
+SMOOTH = 4                  # weight smoothing passes over the model's surface (an edge is ~2.5 mm)
+MAX_INFL = 6
+PIT_SMOOTH = 80             # extra smoothing passes in the armpit folds (ctx["pits"]: ellipsoids below the shoulders)
+PIT = ((0.035, 0.0, 0.11), (0.05, 0.08, 0.10))   # armpit ellipsoid: centre offset in from/below the shoulder joint, radii
+PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.15, 0.6, 0.9), margin=0.035)
+# ponytail: hair this far behind the skull centre (m, blend) is the ponytail; `keep`: how much each bone keeps the
+# direction it hangs in at rest (0 = carried by the head, 1 = keeps its world direction); `margin`: off the body
+REST_CURL = 1.0             # the rest fingers are relax_hands(REST_CURL) fingers (the hand was fitted in that pose)
+
+
+def rig(): return bpy.data.objects["Rig"]
+
+
+# ------------------------------------------------------------------ cache, rest pose
+def _cache():
+    if os.path.exists(CACHE):
+        c = json.load(open(CACHE))
+        if c.get("glb_size") == os.path.getsize(GLB): return c
+        return {"glb_size": os.path.getsize(GLB), "old_rest": c.get("old_rest")}
+    return {"glb_size": os.path.getsize(GLB)}
+
+def _save(c): json.dump(c, open(CACHE, "w"))
+
+def _edit(r):
+    for o in bpy.context.selected_objects: o.select_set(False)
+    r.hide_viewport = False; r.hide_set(False); bpy.context.view_layer.objects.active = r; r.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    return r.data.edit_bones
+
+def _rest_data(r):
+    eb = _edit(r)
+    d = {b.name: [list(b.head), list(b.tail), b.roll] for b in eb}
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return d
+
+def _set_rest(r, d):
+    eb = _edit(r)
+    for n, (h, t, roll) in d.items():
+        b = eb[n]; b.head = h; b.tail = t; b.roll = roll
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+def restore_old_rest():
+    """Back to the assembled character: the rig's old rest pose, the old parts shown, the model hidden."""
+    r = rig(); c = _cache()
+    if r.get("model") != NAME: return False
+    _set_rest(r, c["old_rest"])
+    eb = _edit(r)
+    for b in [b for b in eb if b.name.startswith("ponytail")]: eb.remove(b)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    for n in r.get("old_parts", []):
+        o = bpy.data.objects.get(n)
+        if o is not None: o.hide_render = False
+    for n in ("AIBody", "BraTrim", "NapeHair"):          # the assembled character keeps these off in the viewport
+        o = bpy.data.objects.get(n)
+        if o is not None: o.hide_viewport = True
+    for n in ("Body", "Leggings", "HairTie", "Ponytail"):
+        o = bpy.data.objects.get(n)
+        if o is not None: o.hide_viewport = False
+    h = bpy.data.objects.get(NAME)
+    if h is not None: h.hide_render = h.hide_viewport = True
+    r["model"] = "assembled"; _reload_pose()
+    return True
+
+def _reload_pose():
+    import importlib, mhpose
+    importlib.reload(mhpose)
+
+
+# ------------------------------------------------------------------ renders and landmarks
+def _render(path, show, centre, scale, side=False, samples=16):
+    sc = bpy.context.scene; cam = bpy.data.objects.get("FitCam")
+    if cam is None:
+        cam = bpy.data.objects.new("FitCam", bpy.data.cameras.new("FitCam")); sc.collection.objects.link(cam)
+    cam.data.type = "ORTHO"; cam.data.ortho_scale = scale
+    if side: cam.location = (centre.x + 3.0, centre.y, centre.z); cam.rotation_euler = (math.pi / 2, 0, math.pi / 2)
+    else: cam.location = (centre.x, centre.y - 3.0, centre.z); cam.rotation_euler = (math.pi / 2, 0, 0)
+    saved = [(o, o.hide_render) for o in bpy.data.objects]
+    for o in bpy.data.objects:
+        if o.type in ("MESH", "CURVES"): o.hide_render = o.name not in show
+    old = (sc.camera, sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage, sc.cycles.samples,
+           sc.render.filepath)
+    sc.camera = cam; sc.render.resolution_x = sc.render.resolution_y = RES; sc.render.resolution_percentage = 100
+    sc.cycles.samples = samples; sc.render.filepath = path; bpy.ops.render.render(write_still=True)
+    sc.camera, sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage, sc.cycles.samples, \
+        sc.render.filepath = old
+    for o, h in saved: o.hide_render = h
+    return cam
+
+def _bounds(objs):
+    dg = bpy.context.evaluated_depsgraph_get(); lo = np.full(3, 1e9); hi = -lo
+    for o in objs:
+        e = o.evaluated_get(dg); me = e.to_mesh(); P = _co(me, e.matrix_world); e.to_mesh_clear()
+        lo = np.minimum(lo, P.min(0)); hi = np.maximum(hi, P.max(0))
+    return Vector(lo), Vector(hi)
+
+def _co(me, M=None):
+    P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", P); P = P.reshape(-1, 3)
+    if M is not None: P = P @ np.array(M.to_3x3()).T + np.array(M.translation)
+    return P
+
+def _mp3d(tag, show):
+    """MediaPipe Pose on front and side orthographic renders of `show` -> 33 points (x, z from the front, y from the side)."""
+    import ai_face
+    lo, hi = _bounds([bpy.data.objects[n] for n in show if bpy.data.objects[n].type == "MESH"])
+    c = (lo + hi) / 2; s = 1.08 * (hi.z - lo.z); out = []
+    for side in (False, True):
+        path = os.path.join(HERE, "ai_lm_full_%s_%s.png" % (tag, "side" if side else "front"))
+        _render(path, show, c, s, side)
+        out.append(ai_face._detect_pose(path))
+    F, S = out
+    return np.c_[c.x + (F[:, 0] - 0.5) * s, c.y + (S[:, 0] - 0.5) * s, c.z + (0.5 - F[:, 1]) * s]
+
+def _face3d(tag, show, lift, eyes):
+    """Face Mesh landmarks (ai_face.ALIGN_LM) on a front close-up, lifted onto the `lift` surfaces."""
+    import ai_face
+    path = os.path.join(HERE, "ai_lm_full_%s_face.png" % tag)
+    cam = _render(path, show, Vector(eyes) + Vector((0, 0, -0.03)), 0.30, samples=24)
+    saved = [(o, o.hide_viewport) for o in lift]
+    for o in lift: o.hide_viewport = False
+    bpy.context.view_layer.update()
+    P = ai_face._lift(ai_face._detect(path), cam, lift, ai_face.ALIGN_LM)
+    for o, h in saved: o.hide_viewport = h
+    return {str(k): list(map(float, v)) for k, v in P.items()}
+
+
+# ------------------------------------------------------------------ 1. import and place
+def import_model():
+    old = bpy.data.objects.get(NAME)
+    if old is not None:
+        me = old.data; bpy.data.objects.remove(old, do_unlink=True)
+        if me.users == 0: bpy.data.meshes.remove(me)
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=GLB)
+    new = [o for o in bpy.data.objects if o not in before]
+    ob = next(o for o in new if o.type == "MESH")
+    for o in new:
+        if o is not ob: bpy.data.objects.remove(o, do_unlink=True)
+    ob.parent = None; ob.data.transform(ob.matrix_world); ob.matrix_world = Matrix.Identity(4)
+    ob.name = ob.data.name = NAME
+    if ob.name not in bpy.context.scene.collection.objects:
+        for col in list(ob.users_collection): col.objects.unlink(ob)
+        bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+def _old_parts():
+    return [o.name for o in bpy.data.objects if o.type in ("MESH", "CURVES") and not o.hide_render
+            and o.name not in (NAME, "Ground")]
+
+def _measure_ours(c, parts):
+    """Our character in the relaxed stand: MediaPipe points and the joints' bones (for the landmark-to-bone offsets)."""
+    import mhpose
+    mhpose.SMILE_ON = True; mhpose.stand()
+    P = _mp3d("ours", parts)
+    bones = {}
+    for k, b in JOINT_BONE.items():
+        for s, _ in SIDES: bones[k + s] = list(mhpose.wpos(b + "." + s))
+    c["ours"] = {"mp": P.tolist(), "bones": bones}
+
+def _place(ob, c):
+    """Uniform scale (eyes to ankles) and translation (feet on the floor, hip centre over ours)."""
+    if "model_mp_raw" not in c: c["model_mp_raw"] = _mp3d("model_raw", [NAME]).tolist()
+    M = np.array(c["model_mp_raw"]); O = np.array(c["ours"]["mp"])
+    eye = lambda P: P[[2, 5], 2].mean(); ank = lambda P: P[[27, 28], 2].mean()
+    s = (eye(O) - ank(O)) / (eye(M) - ank(M))
+    P = _co(ob.data) * s
+    t = np.array([-(M[23, 0] + M[24, 0]) / 2 * s, (O[23, 1] + O[24, 1]) / 2 - (M[23, 1] + M[24, 1]) / 2 * s, -P[:, 2].min()])
+    ob.data.transform(Matrix.Translation(Vector(t)) @ Matrix.Scale(s, 4)); ob.data.update()
+    c["place"] = {"scale": float(s), "t": t.tolist()}
+    return M * s + t
+
+
+# ------------------------------------------------------------------ 2. joint targets
+def _slice_centre(V, z, guess, radius, dz=0.003):
+    m = (np.abs(V[:, 2] - z) < dz) & (np.hypot(V[:, 0] - guess[0], V[:, 1] - guess[1]) < radius)
+    Q = V[m]
+    if len(Q) < 6: return None
+    return np.array([(Q[:, 0].min() + Q[:, 0].max()) / 2, (Q[:, 1].min() + Q[:, 1].max()) / 2, z])
+
+def _targets(c, Mmp, V):
+    O = np.array(c["ours"]["mp"]); B = c["ours"]["bones"]; T = {}
+    for k, i0 in LM.items():
+        for s, sg in SIDES:
+            i = i0 + (0 if s == "L" else 1)
+            T[k + s] = Mmp[i] + ((np.array(B[k + s]) - O[i]) if k in JOINT_BONE else 0.0)
+    for k in ("sh", "hip"):                          # the model stands symmetric: average the two sides
+        a, b = T[k + "L"], T[k + "R"]; x = (a[0] - b[0]) / 2
+        T[k + "L"] = np.array([x, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]); T[k + "R"] = T[k + "L"] * [-1, 1, 1]
+    for k, rad in SLICE.items():
+        for s, sg in SIDES:
+            p = _slice_centre(V, T[k + s][2], T[k + s], rad)
+            if p is not None: T[k + s] = p
+    return {k: Vector(v) for k, v in T.items()}
+
+
+# ------------------------------------------------------------------ 3. pose like the model, frames
+def _pose_like(T):
+    import mhpose
+    mhpose.SMILE_ON = False; mhpose.reset()
+    dirs = {}
+    for s, sg in SIDES:
+        S, E, W, H, K, A = (T[k + s] for k in ("sh", "el", "wr", "hip", "kn", "an"))
+        for b in ARM[:2]: dirs[b + "." + s] = E - S
+        for b in ARM[2:]: dirs[b + "." + s] = W - E
+        for b in LEG[:2]: dirs[b + "." + s] = K - H
+        for b in LEG[2:]: dirs[b + "." + s] = A - K
+    mhpose.set_dirs(dirs)
+    for s, sg in SIDES:
+        hand = ((T["ix" + s] + T["pk" + s]) / 2 - T["wr" + s]).normalized()
+        mhpose.aim_hand(s, mhpose.wpos("wrist." + s) + hand * 0.2, (-sg, 0.0, 0.0))
+        f = T["ft" + s] - T["he" + s]; mhpose.flat_foot(s, (f.x, f.y))
+    mhpose.relax_hands(REST_CURL)
+
+def _frames(r):
+    F = {}
+    for pb in r.pose.bones:
+        M = r.matrix_world @ pb.matrix
+        F[pb.name] = (M.translation.copy(), (r.matrix_world @ pb.tail).copy(), M.col[2].xyz.normalized())
+    return F
+
+def _group(r, root):
+    b = r.data.bones[root]; return [b.name] + [c.name for c in b.children_recursive]
+
+def _posed_body():
+    """Our body as posed now (no mask, no subdivision): world points, normals, triangles, weights per bone."""
+    body = bpy.data.objects["Body"]; saved = [(m, m.show_viewport) for m in body.modifiers]
+    hv = body.hide_viewport; body.hide_viewport = False
+    for m in body.modifiers:
+        if m.type in ("MASK", "SUBSURF"): m.show_viewport = False
+    dg = bpy.context.evaluated_depsgraph_get(); e = body.evaluated_get(dg); me = e.to_mesh()
+    X = _co(me, e.matrix_world)
+    bm = bmesh.new(); bm.from_mesh(me); bm.transform(e.matrix_world); bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bm.verts.ensure_lookup_table(); bm.normal_update()
+    tris = np.array([[v.index for v in f.verts] for f in bm.faces]); Nv = np.array([tuple(v.normal) for v in bm.verts])
+    bm.free(); e.to_mesh_clear()
+    for m, v in saved: m.show_viewport = v
+    body.hide_viewport = hv
+    names = [g.name for g in body.vertex_groups]; bones = rig().data.bones
+    cols = {i: n for i, n in enumerate(names) if n in bones}
+    order = sorted(set(cols.values())); idx = {n: j for j, n in enumerate(order)}
+    W = np.zeros((len(X), len(order)), np.float32)
+    for v in body.data.vertices:
+        for g in v.groups:
+            if g.group in cols: W[v.index, idx[cols[g.group]]] = g.weight
+    W /= np.maximum(W.sum(1, keepdims=True), 1e-9)
+    return X, Nv, tris, W, order
+
+
+# ------------------------------------------------------------------ similarity fits
+def _umeyama(src, dst, scale=True):
+    ms, md = src.mean(0), dst.mean(0); A, B = src - ms, dst - md
+    U, S, Vt = np.linalg.svd(B.T @ A / len(src)); D = np.eye(3)
+    if np.linalg.det(U @ Vt) < 0: D[2, 2] = -1
+    R = U @ D @ Vt; s = np.trace(np.diag(S) @ D) / ((A ** 2).sum() / len(src)) if scale else 1.0
+    return s, R, md - s * R @ ms
+
+def _icp(src, srcn, dst, dstn, t0, iters=40, srange=(0.7, 1.25)):
+    """Similarity moving the points `src` onto the surface sampled by `dst` (nearest points whose normals agree)."""
+    kd = KDTree(len(dst))
+    for i, p in enumerate(dst): kd.insert(p, i)
+    kd.balance()
+    s, R, t = 1.0, np.eye(3), np.array(t0, float); err = None
+    for it in range(iters):
+        X = s * src @ R.T + t; Nx = srcn @ R.T; a, b = [], []
+        for k in range(len(X)):
+            for co, i, d in kd.find_n(X[k], 8):
+                if d < 0.04 and dstn[i] @ Nx[k] > 0.3: a.append(k); b.append(i); break
+        if len(a) < 20: break
+        a, b = np.array(a), np.array(b); d = np.linalg.norm(X[a] - dst[b], axis=1); keep = d <= np.quantile(d, 0.9)
+        s, R, t = _umeyama(src[a[keep]], dst[b[keep]])
+        if not srange[0] <= s <= srange[1]:
+            s = min(max(s, srange[0]), srange[1]); _, R, t = _umeyama(s * src[a[keep]], dst[b[keep]], scale=False)
+        err = float(np.median(d))
+    return s, R, t, err
+
+def _apply(T, X):
+    s, R, t = T; return s * np.asarray(X) @ R.T + t
+
+
+# ------------------------------------------------------------------ 4. the new frames and the proxy
+def _frame(h, t, z):
+    y = (t - h).normalized(); x = y.cross(z).normalized(); z = x.cross(y).normalized()
+    M = Matrix((x, y, z)).transposed().to_4x4(); M.translation = h
+    return M
+
+def _new_frames(r, F, T, Th, Tf, Thd, Hn, Sn):
+    """New (head, tail, z) per bone and the per-bone map f_b (posed body -> model) for the proxy."""
+    new, fmap = {}, {}
+    def sim(Tr, b):
+        h, t, z = F[b]
+        h2 = Vector(_apply(Tr, h)); t2 = Vector(_apply(Tr, t)); z2 = Vector(Tr[1] @ np.array(z))
+        new[b] = (h2, t2, z2); fmap[b] = ("sim", Tr)
+    # torso affine: hips and shoulders of the posed rig -> the model's
+    Hp = sum((F["upperleg01." + s][0] for s, _ in SIDES), Vector()) / 2
+    Sp = sum((F["upperarm01." + s][0] for s, _ in SIDES), Vector()) / 2
+    hx_p = abs(F["upperleg01.L"][0].x - F["upperleg01.R"][0].x) / 2; sx_p = abs(F["upperarm01.L"][0].x - F["upperarm01.R"][0].x) / 2
+    rxh = Hn[0] / hx_p; rxs = Sn[0] / sx_p; sz = (Sn[2] - Hn[2]) / (Sp.z - Hp.z)
+    dyh = Hn[1] - Hp.y; dys = Sn[1] - Sp.y
+    def A(X):
+        X = np.atleast_2d(np.asarray(X, float)); u = np.clip((X[:, 2] - Hp.z) / (Sp.z - Hp.z), 0, 1)
+        return np.c_[X[:, 0] * (rxh + (rxs - rxh) * u), X[:, 1] + dyh + (dys - dyh) * u, Hn[2] + (X[:, 2] - Hp.z) * sz]
+    def affine(b, shift=None):
+        h, t, z = F[b]; d = np.zeros(3) if shift is None else shift
+        h2 = Vector(A(h)[0] + d * _tw(b, h)); t2 = Vector(A(t)[0] + d * _tw(b, t))
+        z2 = Vector(A(h + z * 0.01)[0] - A(h)[0])
+        new[b] = (h2, t2, z2); fmap[b] = ("aff", A, d * _tw(b, (h + t) / 2))
+    tw_def = {}
+    def _tw(b, p): f = tw_def.get(b); return 0.0 if f is None else f(p)
+
+    for s, sg in SIDES:
+        for b in _group(r, "wrist." + s): sim(Th[s], b)
+        for b in _group(r, "foot." + s): sim(Tf[s], b)
+    for b in _group(r, "head"): sim(Thd, b)
+    for b in ("root", "spine05", "spine04", "spine03", "spine02", "spine01", "breast.L", "breast.R"):
+        if b in F: affine(b)
+    # shoulder girdle and pelvis: the affine map plus the remaining shift to the joint, growing toward it
+    for s, sg in SIDES:
+        S_p = F["upperarm01." + s][0]; c0 = abs(F["clavicle." + s][0].x)
+        dS = np.array(T["sh" + s]) - A(S_p)[0]
+        for b in ("clavicle." + s, "shoulder01." + s):
+            tw_def[b] = lambda p, c0=c0, c1=abs(S_p.x): float(np.clip((abs(p.x) - c0) / max(c1 - c0, 1e-6), 0, 1))
+            affine(b, dS)
+        H_p = F["upperleg01." + s][0]; dH = np.array(T["hip" + s]) - A(H_p)[0]
+        tw_def["pelvis." + s] = lambda p, c1=abs(H_p.x): float(np.clip(abs(p.x) / max(c1, 1e-6), 0, 1))
+        affine("pelvis." + s, dH)
+    # limb chains: re-aimed between the joints, stretched to the model's lengths
+    for s, sg in SIDES:
+        for chain, j0, j1, end in ((ARM, "sh", "el", "wrist."), (LEG, "hip", "kn", "foot.")):
+            bs = [b + "." + s for b in chain]
+            c_old = [F[bs[0]][0], F[bs[2]][0], F[end + s][0]]
+            c_new = [T[j0 + s], T[j1 + s], new[end + s][0]]
+            def remap(p, c_old=c_old, c_new=c_new):
+                best = None
+                for i in range(2):
+                    a, b_ = c_old[i], c_old[i + 1]; u = max(0.0, min(1.0, (p - a).dot(b_ - a) / (b_ - a).length_squared))
+                    d = (a + (b_ - a) * u - p).length
+                    if best is None or d < best[0]: best = (d, i, u)
+                _, i, u = best
+                return c_new[i] + (c_new[i + 1] - c_new[i]) * u
+            for b in bs:
+                h, t, z = F[b]; h2, t2 = remap(h), remap(t)
+                R = (t - h).normalized().rotation_difference((t2 - h2).normalized())
+                new[b] = (h2, t2, R @ z); k = (t2 - h2).length / max((t - h).length, 1e-6)
+                Mo = _frame(h, t, z); Mn = _frame(h2, t2, R @ z)
+                fmap[b] = ("mat", Mn @ Matrix.Diagonal((1.0, k, 1.0, 1.0)) @ Mo.inverted())
+    # neck: from the torso map at its base to the head's similarity at the skull
+    n0 = F["neck01"][0]; n1 = F["head"][0]
+    for b in ("neck01", "neck02", "neck03"):
+        h, t, z = F[b]
+        u = lambda p: float(np.clip((p - n0).dot(n1 - n0) / (n1 - n0).length_squared, 0, 1))
+        mix = lambda p: Vector(A(p)[0] * (1 - u(p)) + _apply(Thd, p) * u(p))
+        new[b] = (mix(h), mix(t), mix(h + z * 0.01) - mix(h)); fmap[b] = ("neck", A, Thd, u((h + t) / 2))
+    missing = [b.name for b in r.data.bones if b.name not in new]
+    if missing: raise RuntimeError("bones without a new frame: %s" % missing[:10])
+    return new, fmap
+
+def _proxy(X, W, order, fmap):
+    out = np.zeros_like(X)
+    for j, b in enumerate(order):
+        m = W[:, j] > 0
+        if not m.any(): continue
+        P = X[m]; f = fmap[b]
+        if f[0] == "sim": Y = _apply(f[1], P)
+        elif f[0] == "aff": Y = f[1](P) + f[2]
+        elif f[0] == "mat": M = np.array(f[1]); Y = P @ M[:3, :3].T + M[:3, 3]
+        else: Y = f[1](P) * (1 - f[3]) + _apply(f[2], P) * f[3]
+        out[m] += W[m, j:j + 1] * Y
+    return out
+
+
+# ------------------------------------------------------------------ 5. weights
+def _weld(V):
+    key = np.round(V / 1e-6).astype(np.int64)
+    _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    return first, inv.ravel()
+
+def _hair_texels(ob, idx):
+    """Per vertex (of `idx`): is the texel under it hair-brown? (sampled at the vertex's UV)"""
+    me = ob.data; img = next(n.image for n in ob.active_material.node_tree.nodes if n.type == "TEX_IMAGE")
+    w, h = img.size; px = np.empty(w * h * 4, np.float32); img.pixels.foreach_get(px); px = px.reshape(h, w, 4)
+    uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 2)
+    lv = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", lv)
+    vuv = np.zeros((len(me.vertices), 2)); vuv[lv] = uv
+    q = vuv[idx]; c = px[np.clip((q[:, 1] * h).astype(int), 0, h - 1), np.clip((q[:, 0] * w).astype(int), 0, w - 1), :3]
+    r_, g, b = c[:, 0], c[:, 1], c[:, 2]; mx = c.max(1); sat = (mx - c.min(1)) / np.maximum(mx, 1e-6)
+    return (mx < HAIR_TEXEL[0]) & (sat > HAIR_TEXEL[1]) & (r_ > g) & (g > b * HAIR_TEXEL[2])
+
+def _smooth(Ws, e, deg, passes, f=None, a=0.5):
+    """Laplacian passes over the welded surface graph; `f` (per vertex, 0..1) limits where and how much."""
+    k = a if f is None else (a * f)[:, None]
+    for _ in range(passes):
+        acc = np.zeros_like(Ws)
+        np.add.at(acc, e[:, 0], Ws[e[:, 1]]); np.add.at(acc, e[:, 1], Ws[e[:, 0]])
+        Ws = (1 - k) * Ws + k * acc / deg[:, None]
+    return Ws
+
+def _ponytail(U, hw, C, neck_z):
+    """The ponytail: hair behind the skull. Returns its share per vertex, the chain's points (tie -> tip) and each
+    vertex's arclength along the chain."""
+    yr = U[:, 1] - C[1]
+    pf = hw * np.clip((yr - PONY["y"][0]) / (PONY["y"][1] - PONY["y"][0]), 0, 1) * (U[:, 2] < PONY["top"]) \
+        * (U[:, 2] > neck_z - 0.05)
+    P = U[pf > 0.5]; cl = []
+    for z in np.arange(P[:, 2].max() - 0.005, P[:, 2].min(), -0.012):
+        m = np.abs(P[:, 2] - z) < 0.006
+        if m.sum() > 20: cl.append(P[m].mean(0))
+    cl = np.array(cl)
+    for _ in range(3): cl[1:-1] = (cl[:-2] + 2 * cl[1:-1] + cl[2:]) / 4          # a smooth centreline
+    seg = np.linalg.norm(np.diff(cl, axis=0), axis=1); acc = np.r_[0, np.cumsum(seg)]; L = acc[-1]
+    Q = np.array([np.array([np.interp(t, acc, cl[:, k]) for k in range(3)]) for t in np.linspace(0, L, PONY["bones"] + 1)])
+    # arclength of every vertex: nearest point on the polyline
+    idx = np.nonzero(pf > 0)[0]; X = U[idx]; best = np.full(len(idx), 1e9); sv = np.zeros(len(idx))
+    for i in range(len(cl) - 1):
+        a_, d = cl[i], cl[i + 1] - cl[i]; u = np.clip(((X - a_) @ d) / max(d @ d, 1e-12), 0, 1)
+        dist = np.linalg.norm(X - (a_ + u[:, None] * d), axis=1); m = dist < best
+        best[m] = dist[m]; sv[m] = acc[i] + u[m] * seg[i]
+    return pf, Q, idx, sv, L
+
+def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
+    me = ob.data; V = _co(me); Vn = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
+    first, inv = _weld(V); U = V[first]; Un = Vn[first]; nU = len(U)
+    bvh = BVHTree.FromPolygons([tuple(p) for p in Xp], tris.tolist())
+    tri_of = np.zeros(nU, np.int64); loc = np.zeros((nU, 3)); dist = np.zeros(nU)
+    flipped = 0
+    for i in range(nU):
+        p = Vector(U[i]); co, n, f, d = bvh.find_nearest(p)
+        if n.dot(Vector(Un[i])) < 0.2:
+            best = None
+            for co2, n2, f2, d2 in bvh.find_nearest_range(p, max(d * 1.8, 0.02)):
+                if n2.dot(Vector(Un[i])) >= 0.2 and (best is None or d2 < best[3]): best = (co2, n2, f2, d2)
+            if best is not None: co, n, f, d = best; flipped += 1
+        tri_of[i] = f; loc[i] = co; dist[i] = d
+    # barycentric weights in the proxy triangle
+    T = Xp[tris[tri_of]]; v0, v1 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]; v2 = loc - T[:, 0]
+    d00 = (v0 * v0).sum(1); d01 = (v0 * v1).sum(1); d11 = (v1 * v1).sum(1); d20 = (v2 * v0).sum(1); d21 = (v2 * v1).sum(1)
+    den = np.maximum(d00 * d11 - d01 * d01, 1e-18); bv = (d11 * d20 - d01 * d21) / den; bw = (d00 * d21 - d01 * d20) / den
+    bar = np.clip(np.c_[1 - bv - bw, bv, bw], 0, 1); bar /= bar.sum(1, keepdims=True)
+    W = W.copy(); hcol = order.index("head")
+    for b in head_bones:                                       # face bones into the head
+        if b in order and b != "head": W[:, hcol] += W[:, order.index(b)]; W[:, order.index(b)] = 0
+    live = np.nonzero(W.max(0) > 1e-4)[0]; W = W[:, live]; order = [order[j] for j in live]; hcol = order.index("head")
+    Wm = np.zeros((nU, len(order) + PONY["bones"]), np.float32)
+    for k in range(3): Wm[:, :len(order)] += W[tris[tri_of, k]] * bar[:, k:k + 1].astype(np.float32)
+    order = order + ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
+    # hair follows the head: brown texels, or anything well off the body, above the chin or behind the neck (the
+    # shadowed cleavage is hair-brown too: it turned with the head)
+    zone = (U[:, 2] > ctx["chin_z"]) | ((U[:, 1] > ctx["neck_y"] + 0.03) & (U[:, 2] > ctx["neck_z"] - HAIR_LOW))
+    hair = np.zeros(nU, bool); hair[zone] = _hair_texels(ob, first[zone])
+    off = np.clip((dist - HAIR_GAP[0]) / (HAIR_GAP[1] - HAIR_GAP[0]), 0, 1) * zone
+    hw = np.maximum(hair.astype(np.float32), off.astype(np.float32))
+    Wm *= (1 - hw)[:, None]; Wm[:, hcol] += hw
+    # the ponytail: its share of the head weight goes to the chain, by arclength between the bones' middles
+    pf, Q, idx, sv, L = _ponytail(U, hw, ctx["skull"], ctx["neck_z"])
+    nb = PONY["bones"]; mids = (np.arange(nb) + 0.5) * L / nb; share = np.zeros((len(idx), nb), np.float32)
+    t = np.clip((sv - mids[0]) / (L / nb), 0, nb - 1); i0 = np.floor(t).astype(int); fr = t - i0; i1 = np.minimum(i0 + 1, nb - 1)
+    share[np.arange(len(idx)), i0] += 1 - fr; share[np.arange(len(idx)), i1] += fr
+    p = pf[idx][:, None] * Wm[idx, hcol:hcol + 1]
+    Wm[idx, hcol] -= p[:, 0]; Wm[idx, -nb:] += p * share
+    # smooth over the model's surface (welded)
+    tri = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", tri); tri = inv[tri.reshape(-1, 3)]
+    e = np.unique(np.sort(np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]], 1), axis=0)
+    deg = np.bincount(e.ravel(), minlength=nU).astype(np.float32)
+    Ws = _smooth(Wm, e, deg, SMOOTH)
+    # armpits: the torso/arm boundary in the closed fold is 1 cm wide; spread it so raised arms stretch a band, not a seam
+    f = np.zeros(nU, np.float32)
+    for c, rad in ctx["pits"]:
+        q = ((U - c) / rad) ** 2; f = np.maximum(f, np.clip(1 - q.sum(1), 0, 1))
+    m = np.nonzero(f > 0)[0]
+    if len(m):
+        sub = np.zeros(nU, bool); sub[m] = True; es = e[sub[e[:, 0]] | sub[e[:, 1]]]
+        Ws = _smooth(Ws, es, np.maximum(np.bincount(es.ravel(), minlength=nU), 1).astype(np.float32), PIT_SMOOTH, f)
+    top = np.argsort(-Ws, 1)[:, :MAX_INFL]; keep = np.zeros_like(Ws, bool); np.put_along_axis(keep, top, True, 1)
+    Ws = np.where(keep & (Ws > 0.004), Ws, 0); Ws /= np.maximum(Ws.sum(1, keepdims=True), 1e-9)
+    return Ws[inv], order, Q, {"verts": nU, "flipped": flipped, "hair": int((hw > 0.5).sum()), "ponytail": int((pf > 0.5).sum()),
+                               "ponytail_len_m": round(float(L), 3), "armpit_verts": int(len(m)),
+                               "dist_mm_p50": round(float(np.median(dist)) * 1000, 1)}
+
+LOW_RATIO = 0.06            # the low copy (posing, framing, ground contact): this share of the triangles
+
+def _make_low(ob):
+    """A decimated copy with the same weights, shown in the viewport and never rendered. Poses measure it (every IK
+    search step re-evaluates what is visible: the full model there made downward dog's search take 15 minutes)."""
+    old = bpy.data.objects.get(NAME + "Low")
+    if old is not None:
+        me = old.data; bpy.data.objects.remove(old, do_unlink=True)
+        if me.users == 0: bpy.data.meshes.remove(me)
+    low = ob.copy(); low.data = ob.data.copy(); low.name = NAME + "Low"
+    bpy.context.scene.collection.objects.link(low)
+    for m in list(low.modifiers): low.modifiers.remove(m)
+    dec = low.modifiers.new("Dec", "DECIMATE"); dec.ratio = LOW_RATIO
+    low.hide_viewport = False; bpy.context.view_layer.update()
+    me = bpy.data.meshes.new_from_object(low.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    old_me = low.data; low.data = me; me.name = NAME + "Low"; bpy.data.meshes.remove(old_me)
+    low.modifiers.remove(dec)
+    mod = low.modifiers.new("Armature", "ARMATURE"); mod.object = ob.modifiers["Armature"].object
+    low.hide_render = True
+    return low
+
+def _write_groups(ob, Wv, names):
+    ob.vertex_groups.clear()
+    for j, n in enumerate(names):
+        q = np.round(Wv[:, j] * 1024).astype(np.int32); nz = np.nonzero(q > 0)[0]
+        if not len(nz): continue
+        g = ob.vertex_groups.new(name=n); qv = q[nz]
+        for val in np.unique(qv): g.add(nz[qv == val].tolist(), float(val) / 1024.0, "REPLACE")
+
+
+# ------------------------------------------------------------------ build
+def build(log=print):
+    r = rig(); c = _cache()
+    restore_old_rest()
+    import mhpose
+    if not c.get("old_rest"): c["old_rest"] = _rest_data(r)
+    parts = r.get("old_parts") or _old_parts(); r["old_parts"] = parts
+    if "ours" not in c: _measure_ours(c, parts)
+    _save(c)
+    ob = import_model(); ob.hide_render = False
+    Mmp = _place(ob, c); _save(c)
+    V = _co(ob.data); Vn = np.empty(len(ob.data.vertices) * 3); ob.data.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
+    T = _targets(c, Mmp, V)
+    log("targets", {k: [round(x, 3) for x in v] for k, v in T.items() if k[:-1] in JOINT_BONE})
+    # our character posed like the model
+    _pose_like(T); bpy.context.view_layer.update()
+    F = _frames(r); Xp, Np, tris, W, order = _posed_body()
+    def region(root):
+        cols = [order.index(b) for b in _group(r, root) if b in order]; return W[:, cols].sum(1) > 0.5
+    Th, Tf = {}, {}
+    for s, sg in SIDES:
+        m = region("wrist." + s); src = Xp[m]
+        near = np.linalg.norm(V - (src.mean(0) + (np.array(T["wr" + s]) - np.array(F["wrist." + s][0]))), axis=1) < 0.16
+        sc, R, t, err = _icp(src, Np[m], V[near], Vn[near], np.array(T["wr" + s]) - np.array(F["wrist." + s][0]))
+        Th[s] = (sc, R, t); log("hand", s, "scale %.3f" % sc, "median gap mm %.1f" % (err * 1000))
+        m = region("foot." + s); src = Xp[m]
+        near = (V[:, 2] < 0.16) & (sg * V[:, 0] > 0.01)
+        sc, R, t, err = _icp(src, Np[m], V[near], Vn[near], np.array(T["an" + s]) - np.array(F["foot." + s][0]))
+        Tf[s] = (sc, R, t); log("foot", s, "scale %.3f" % sc, "median gap mm %.1f" % (err * 1000))
+    # head: face landmarks on both
+    eyes_o = (np.array(c["ours"]["mp"])[2] + np.array(c["ours"]["mp"])[5]) / 2
+    eyes_m = (Mmp[2] + Mmp[5]) / 2
+    if "face_ours" not in c:
+        c["face_ours"] = _face3d("ours", parts, [bpy.data.objects["AIBody"]], eyes_o); _save(c)
+    fm = _face3d("model", [NAME], [ob], eyes_m)
+    ids = sorted(set(c["face_ours"]) & set(fm))
+    Thd = _umeyama(np.array([c["face_ours"][i] for i in ids]), np.array([fm[i] for i in ids]))
+    log("head scale %.3f" % Thd[0], "points", len(ids))
+    Hn = np.array([abs(T["hipL"].x - T["hipR"].x) / 2, (T["hipL"].y + T["hipR"].y) / 2, (T["hipL"].z + T["hipR"].z) / 2])
+    Sn = np.array([abs(T["shL"].x - T["shR"].x) / 2, (T["shL"].y + T["shR"].y) / 2, (T["shL"].z + T["shR"].z) / 2])
+    new, fmap = _new_frames(r, F, T, Th, Tf, Thd, Hn, Sn)
+    X = _proxy(Xp, W, order, fmap)
+    head_bones = _group(r, "head")
+    hh, ht = new["head"][0], new["head"][1]
+    ctx = {"neck_z": Sn[2], "neck_y": hh.y, "chin_z": float((Mmp[9][2] + Mmp[10][2]) / 2 - 0.045),
+           "skull": np.array(hh + (ht - hh) * 0.4),
+           "pits": [(np.array([sg * (Sn[0] - PIT[0][0]), Sn[1] + PIT[0][1], Sn[2] - PIT[0][2]]), np.array(PIT[1]))
+                    for s, sg in SIDES]}
+    Wv, names, Q, info = _transfer(ob, X, Np, tris, W, order, head_bones, ctx)
+    log("transfer", info)
+    # the rest pose becomes the model's; the ponytail chain hangs from the head
+    mhpose.reset(); Mi = r.matrix_world.inverted(); R3 = Mi.to_3x3()
+    eb = _edit(r)
+    for n, (h, t, z) in new.items():
+        b = eb[n]; b.head = Mi @ h; b.tail = Mi @ t; b.align_roll(R3 @ z)
+    parent = eb["head"]
+    for i in range(PONY["bones"]):
+        b = eb.new("ponytail%02d" % (i + 1)); b.head = Mi @ Vector(Q[i]); b.tail = Mi @ Vector(Q[i + 1])
+        b.align_roll(R3 @ Vector((1, 0, 0))); b.parent = parent; b.use_deform = True; parent = b
+    bpy.ops.object.mode_set(mode="OBJECT")
+    _write_groups(ob, Wv, names)
+    for m in list(ob.modifiers): ob.modifiers.remove(m)
+    ob.parent = r; ob.matrix_parent_inverse = r.matrix_world.inverted()
+    mod = ob.modifiers.new("Armature", "ARMATURE"); mod.object = r
+    mod.use_deform_preserve_volume = False   # dual quaternions ballooned the shoulders into spheres with the arms up
+    _make_low(ob)
+    for n in parts:
+        o = bpy.data.objects.get(n)
+        if o is not None: o.hide_render = True; o.hide_viewport = True
+    ob.hide_viewport = True                  # deformed only when rendering; poses measure the low copy
+    r["model"] = NAME; _reload_pose()
+    import mhpose as mp2
+    mp2.reset()
+    np.save(os.path.join(HERE, "ai_ref", "full_proxy.npy"), X)
+    return {"place": c["place"], "transfer": info}
+
+
+def on_pose():
+    """Called by mhpose.ground() at the end of every pose: the ponytail hangs for this pose. Each chain bone turns from
+    where the head carried it back toward the direction it hangs at rest (PONY["keep"]), its tail kept off the body
+    and the floor."""
+    r = rig(); names = ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
+    if any(n not in r.pose.bones for n in names): return None
+    for n in names: r.pose.bones[n].matrix_basis = Matrix.Identity(4)   # from where the head carries it (idempotent:
+    bpy.context.view_layer.update()                                       # the film calls it on blended poses too)
+    low = bpy.data.objects[NAME + "Low"]; dg = bpy.context.evaluated_depsgraph_get(); ev = low.evaluated_get(dg)
+    me = ev.to_mesh(); Mw = low.matrix_world
+    P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", P); P = P.reshape(-1, 3) @ np.array(Mw.to_3x3()).T + np.array(Mw.translation)
+    gid = {low.vertex_groups[n].index for n in names if n in low.vertex_groups}
+    pw = np.zeros(len(me.vertices))
+    for v in low.data.vertices:
+        for g in v.groups:
+            if g.group in gid: pw[v.index] += g.weight
+    me.calc_loop_triangles(); T = np.empty(len(me.loop_triangles) * 3, np.int64); me.loop_triangles.foreach_get("vertices", T)
+    T = T.reshape(-1, 3); T = T[(pw[T] < 0.05).all(1)]
+    bvh = BVHTree.FromPolygons([tuple(p) for p in P], T.tolist()); ev.to_mesh_clear()
+    Mr = r.matrix_world; Ri = Mr.inverted().to_3x3(); moved = []
+    for n, keep in zip(names, PONY["keep"]):
+        pb = r.pose.bones[n]; b = r.data.bones[n]
+        head = Mr @ pb.head; L = b.length
+        rigid = (Mr.to_3x3() @ pb.y_axis).normalized(); rest = (Mr.to_3x3() @ b.y_axis).normalized()
+        d = rigid.lerp(rest, keep).normalized(); tail = head + d * L
+        for _ in range(4):                              # off the body (outside, a margin off its surface) and the floor
+            co, nrm, f, dist = bvh.find_nearest(tail)
+            if co is None: break
+            inside = (tail - co).dot(nrm) < 0
+            if not inside and dist >= PONY["margin"]: break
+            tail = co + nrm * PONY["margin"]; tail = head + (tail - head).normalized() * L
+        if tail.z < PONY["margin"] * 0.5:
+            tail.z = PONY["margin"] * 0.5; tail = head + (tail - head).normalized() * L
+        d = (tail - head).normalized()
+        cur = pb.y_axis.normalized(); q = cur.rotation_difference((Ri @ d).normalized())
+        hp = pb.head.copy()
+        pb.matrix = Matrix.Translation(hp) @ q.to_matrix().to_4x4() @ Matrix.Translation(-hp) @ pb.matrix
+        bpy.context.view_layer.update()
+        moved.append(round(math.degrees(rigid.angle(d)), 1))
+    return moved
