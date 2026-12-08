@@ -376,11 +376,11 @@ def warrior2():
     reset()
     drop = 0.36; drop_root(drop)
     hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
-    ankleL = Vector((hipL.x + 0.42, -0.02, 0.075)); ankleR = Vector((hipR.x - 0.72, 0.0, 0.075))
+    ankleL = Vector((hipL.x + 0.42, -0.02, 0.075)); ankleR = _within_reach("R", Vector((hipR.x - 0.72, 0.0, 0.075)))
     ik("leg.L", ankleL, (ankleL.x + 0.35, ankleL.y - 0.05, 0.55), want_mid=(ankleL.x, ankleL.y - 0.01, ankleL.z + 0.43))   # knee over the front foot, bending sideways
     flat_foot("L", (1.0, -0.05))
     ik("leg.R", ankleR, (ankleR.x * 0.5, -0.8, 0.45))
-    flat_foot("R", (0.25, -1.0))
+    flat_foot("R", BACK_FOOT)
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
     ik("arm.L", (shL.x + 0.62, shL.y, shL.z + 0.01), (shL.x + 0.25, shL.y + 0.3, shL.z - 0.1))
     ik("arm.R", (shR.x - 0.62, shR.y, shR.z + 0.01), (shR.x - 0.25, shR.y + 0.3, shR.z - 0.1))
@@ -432,6 +432,19 @@ TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38
 # line where they can be; palm: the hand bone this far in front of the shin's surface; look: head turn toward the top
 # hand (deg)
 WARRIOR2_FINGERS = -0.15
+BACK_FOOT = (0.8, -1.0)    # warrior II / triangle back foot heading: turned in ~40 degrees (at 15 it pointed at the
+                           # front camera, foreshortened to its toes, and read as standing on tiptoe)
+
+def _within_reach(side, ankle, slack=0.995):
+    """Pull a straight leg's ankle target in along x until the leg can reach it (out of reach, IK stops short and
+    the whole foot hangs above the floor: warrior II's back foot floated 2 cm)."""
+    b = rig().data.bones; hip = wpos("upperleg01." + side)
+    reach = slack * sum((b[n + side].tail_local - b[n + side].head_local).length
+                        for n in ("upperleg01.", "upperleg02.", "lowerleg01.", "lowerleg02."))
+    dy, dz = ankle.y - hip.y, ankle.z - hip.z
+    dx = math.sqrt(max(reach * reach - dy * dy - dz * dz, 0.0))
+    if abs(ankle.x - hip.x) <= dx: return ankle
+    return Vector((hip.x + math.copysign(dx, ankle.x - hip.x), ankle.y, ankle.z))
 
 def _front_y(x, z):
     """y of the first visible surface hit from the front (-y) at (x, z)."""
@@ -448,7 +461,7 @@ def triangle():
     hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
     aL = Vector((hipL.x + 0.50, -0.02, 0.075)); aR = Vector((hipR.x - 0.50, 0.0, 0.075))
     ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
-    ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", (0.2, -1.0))
+    ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", BACK_FOOT)
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
     kn = wpos("lowerleg01.L"); an = wpos("foot.L"); lo_t, hi_t = TRIANGLE["shin"]      # the lower hand rests on the front
     t = min(max((shL.x - an.x) / (kn.x - an.x), lo_t), hi_t); c = an + (kn - an) * t    # of the shin, under the shoulder

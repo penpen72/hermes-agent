@@ -664,10 +664,21 @@ def make_outfit(body, rig):
           free_spots=[(crotch, 0.055), (front, 0.04), (back, 0.08)], smooth=25)   # a wider crotch zone bridged the gap
                                                                                     # between the upper thighs
     lg = bpy.data.objects["Leggings"]
+    # the waistband hugs the waist: its top WAIST_HUG[0] draws in to WAIST_HUG[1] over the skin (3-7 mm out, plus the
+    # fabric's 2.5 mm, its top edge stood off the waist as a cuff, most of all bent forward in downward dog)
+    bmw = bmesh.new(); bmw.from_mesh(body.data); skin = BVHTree.FromBMesh(bmw); bmw.free()
+    top = max(v.co.z for v in lg.data.vertices)
+    for v in lg.data.vertices:
+        t = min(max(1.0 - (top - v.co.z) / WAIST_HUG[0], 0.0), 1.0)
+        hit, n_, _, d_ = skin.find_nearest(v.co)
+        if t > 0 and hit is not None and d_ > WAIST_HUG[1]:
+            v.co = v.co.lerp(hit + n_.normalized() * WAIST_HUG[1], t * t * (3 - 2 * t))
     band = lg.data.attributes.new("waistband", "FLOAT", "POINT")
     for v in lg.data.vertices:                      # 1 above the waistband seam, 0 below (rest pose, follows deformation)
         seam = nv - 0.045 - 0.022 * max(0.0, 1.0 - abs(v.co.x) / 0.11)       # dips to a V at the centre, front and back
         band.data[v.index].value = min(max((v.co.z - seam) / 0.004 + 0.5, 0.0), 1.0)
+
+WAIST_HUG = (0.025, 0.0008)
 
 def shot(path, target, dist, ang=0.0, elev=0.0, res=(700, 700), lens=85, samples=64):
     """Render from an orbit angle (0 = front) around a world-space target point."""
@@ -753,12 +764,17 @@ def scalp_cap(body, rig, cap):
 
 
 HAIR_STYLE = "ponytail"    # "ponytail" (high, wavy, as in the second reference sheet) or "bun"
-PONYTAIL = dict(elev_deg=30.0, length=0.38, locks=90, strands=48000, spread=0.14, stiff=0.09, margin=0.030, girth=0.020,
-                wave=0.010, wavelength=0.11, radius=0.00007, lift=-0.10, flick=0.05, lock=(0.004, 0.009), keep=0.75)
+PONYTAIL = dict(elev_deg=30.0, length=0.38, locks=90, strands=64000, spread=0.14, stiff=0.05, bend=(0.10, 0.35), margin=0.030,
+                girth=0.022, widen=1.7, cohesion=0.35, wave=0.007, wavelength=0.13, phase=0.35, radius=0.00007, lift=-0.10, flick=0.05,
+                lock=(0.005, 0.011), keep=0.75)
 # spread / lift / stiff decide the silhouette: with spread 0.48, lift 0.45 and stiff 0.10 the tail stood up like a fountain;
 # with spread 0.38 and girth 0.030 it read from behind as a wide veil over the head, not a tail. lock: a lock's width at
 # the tie and its widest; keep: the shortest strand's share of its lock. Strands are about twice real hair's radius: at
-# real thickness and this count the tail rendered as a grey haze
+# real thickness and this count the tail rendered as a grey haze. bend: gravity's pull per step at the tie and the
+# extra it gains over `stiff` metres -- the tail arcs over within ~6 cm of the tie (with 0.05 + 0.30 * (run / 0.09)^2 it
+# ran out 10 cm level, a flat-topped block, then dropped at a right angle). widen: the tail's width across the back
+# where it falls (from behind it read as a thin strip); phase: how far the locks' waves drift apart (at 0.6 the tail
+# split into separate wavy ropes); cohesion: how much of each lock's own way it keeps past the tie
 
 def make_ponytail(rig, tie, direction):
     """Hair tie plus the tail. The tail is laid out by style_ponytail() for the pose the character is in."""
@@ -810,6 +826,15 @@ def style_ponytail(seed=17):
         ai_kd = kdtree.KDTree(len(ids))                          # from the head, or the tail was pulled onto it
         for i in ids: ai_kd.insert(co[i], int(i))
         ai_kd.balance(); ai_n = nr
+    def collide(p):                                              # inside the body or too close: onto its surface
+        hit = bvh.find_nearest(p); margin = P["margin"]
+        if ai_kd is not None:
+            c_, i_, d_ = ai_kd.find(p)
+            if hit[0] is None or d_ < hit[3]: hit = (c_, Vector(ai_n[i_]).normalized(), i_, d_); margin = AI_HAIR_MARGIN
+        if hit[0] is not None:
+            away = p - hit[0]
+            if away.dot(hit[1]) < 0 or away.length < margin: return hit[0] + hit[1] * margin, hit[1]
+        return p, None
     up_h = (M.to_3x3() @ Vector((0, 0, 1))).normalized(); d0 = (d0 + up_h * P["lift"]).normalized()      # leaves the tie rising a little
     g = Vector((0, 0, -1)); steps = 32
     def side_of(d):                                              # two unit vectors across the direction d
@@ -828,25 +853,24 @@ def style_ponytail(seed=17):
         L = P["length"] * rnd.uniform(0.78, 1.0); ds = L / steps; pts = [p.copy()]; dirs = [d.copy()]
         for k in range(steps):
             run = (k + 1) * ds
-            bend = 0.05 + 0.30 * min(1.0, run / P["stiff"]) ** 2                # stiff near the tie, then gravity takes over
+            bend = P["bend"][0] + P["bend"][1] * min(1.0, run / P["stiff"])    # held by the tie, then gravity takes over
             d = (d + g * bend).normalized()
             if run > 0.75 * L: d = (d + back * P["flick"] * ((run / L - 0.75) / 0.25)).normalized()   # the ends turn out a little
-            p = p + d * ds
-            hit = bvh.find_nearest(p); margin = P["margin"]
-            if ai_kd is not None:
-                c_, i_, d_ = ai_kd.find(p)
-                if hit[0] is None or d_ < hit[3]: hit = (c_, Vector(ai_n[i_]).normalized(), i_, d_); margin = AI_HAIR_MARGIN
-            if hit[0] is not None:
-                away = p - hit[0]
-                if away.dot(hit[1]) < 0 or away.length < margin:                # inside the body or too close: slide along it
-                    p = hit[0] + hit[1] * margin; d = (d - hit[1] * min(0.0, d.dot(hit[1]))).normalized()
+            p = p + d * ds; p, n_ = collide(p)
+            if n_ is not None: d = (d - n_ * min(0.0, d.dot(n_))).normalized()
             pts.append(p.copy()); dirs.append(d.copy())
         for k in range(steps + 1):
             u, v = side_of(dirs[k]); LP[j, k] = pts[k]; LD[j, k] = dirs[k]; LV[j, k] = v
             wd = back - dirs[k] * back.dot(dirs[k])                              # the whole tail waves front to back together,
             LU[j, k] = (wd.normalized() * 0.85 + u * rnd.uniform(-0.5, 0.5)).normalized() if wd.length > 0.2 else u   # each lock a little off
-        meta[j] = (L, phase0 + rnd.gauss(0, 0.6), rnd.uniform(0.6, 1.0) * P["wave"], P["wavelength"] * rnd.uniform(0.9, 1.1))
+        meta[j] = (L, phase0 + rnd.gauss(0, P["phase"]), rnd.uniform(0.6, 1.0) * P["wave"], P["wavelength"] * rnd.uniform(0.9, 1.1))
         place[j] = (math.cos(a) * r, math.sin(a) * r)             # where this lock sits in the tail (unit disc)
+    # the locks hold together as one tail: past the tie they draw in towards their mean path (laid apart on the back of
+    # the head, they slid off it to either side and the tail fell as two ropes)
+    x_ = np.minimum(1.0, np.arange(steps + 1) / steps / 0.3); ck = 1.0 - (1.0 - P["cohesion"]) * x_ * x_ * (3 - 2 * x_)
+    mean = LP.mean(0); LP = mean + (LP - mean) * ck[None, :, None]
+    for j in range(K):
+        for k in range(1, steps + 1): LP[j, k] = collide(Vector(LP[j, k]))[0]
     # strands: each belongs to a lock, sits somewhere in its cross-section and shares its wave (vectorised)
     rs = np.random.default_rng(seed); N = P["strands"]; n_pts = 22
     lk = rs.integers(0, K, N); ang = rs.uniform(0, 2 * np.pi, N); rr = np.sqrt(rs.uniform(0, 1, N)); keep = rs.uniform(P["keep"], 1.0, N)
@@ -858,7 +882,8 @@ def style_ponytail(seed=17):
         width = P["lock"][0] + P["lock"][1] * np.sin(np.pi * np.minimum(1.0, s_ * 1.6) ** 0.7) * (1 - 0.5 * s_)     # lock: thin at the tie, full, thin tip
         w = amp * np.minimum(1.0, s_ * 3.0) * np.sin(2 * np.pi * s_ * Ls / wl + ph2)
         gs = np.minimum(1.0, s_ / 0.38); girth = P["girth"] * gs * gs * (3 - 2 * gs) * (1 - 0.55 * np.maximum(0.0, s_ - 0.45) / 0.55)   # gathered at the tie, full, tapering
-        q = (c + (u * place[lk, 0][:, None] + v * place[lk, 1][:, None]) * girth[:, None]
+        ws = np.minimum(1.0, s_ / 0.5); wide = 1.0 + (P["widen"] - 1.0) * ws * ws * (3 - 2 * ws)          # v: across the back
+        q = (c + (u * place[lk, 0][:, None] + v * (place[lk, 1] * wide)[:, None]) * girth[:, None]
              + (u * np.cos(ang)[:, None] + v * np.sin(ang)[:, None]) * (rr * width)[:, None] + wdir * w[:, None])
         out[:, k] = q @ R3[:, :3].T + R3[:, 3]; radii[:, k] = P["radius"] * (1 - 0.6 * k / (n_pts - 1))
     pos = out.reshape(-1).tolist(); rad = radii.reshape(-1).tolist(); sizes = [n_pts] * N
