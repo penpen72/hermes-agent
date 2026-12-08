@@ -54,7 +54,7 @@ def smile(amount=None, jaw_deg=0.0):
 LIP_SEAL = None          # (oris01 dz, oris05 dz) found once per build by calibrate_lip_seal()
 JAW_CLOSE = 0.0         # degrees the jaw closes so the lips meet (found by calibrate_lip_seal)
 THUMB_IN = 15.0             # relaxed hands: the thumb turned in toward the index finger by this much (deg)
-TREE_SOLE = (0.13, 0.23)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
+TREE_SOLE = (0.13, 0.29)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
 
 def _lip_midline(body):
     """Rest-mesh indices of the upper- and lower-lip midline vertices nearest the lip contact line."""

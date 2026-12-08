@@ -20,7 +20,9 @@ MakeHuman skeleton drives everything.
      takes over there, the seams under the bra's edges.
   4. attach: the fades become the GLB's alpha, our body and leggings are masked where the opaque GLB covers them, our
      head, hair and bra are hidden, our skin is toned to the GLB's, and our ponytail is tied onto the GLB's hair. The
-     nape under the GLB's hairline takes the neck's colour, and our skin in the bra's armholes is painted as the bra.
+     shelf where the GLB's hair cap ends over the nape is flattened onto the neck, ribbons of hair floating over the
+     top of its head settle onto it, the nape under its hairline takes the neck's colour, its inside (seen through
+     slits) glows in its hair's colour, and our skin in the bra's armholes is painted as the bra.
 
 build() runs all of it on a freshly built character (cmd_rebuild.py, then cmd_aibody.py).
 """
@@ -52,6 +54,16 @@ PANEL_EDGE = 0.003   # ... the paint's edge this soft
 NAPE_TOP = 0.003     # under the GLB's hairline at the back of the neck from this far down, texels darker than the neck
 NAPE_DARK = (0.95, 0.65)    # take its colour: from none at this share of its luminance to all at this one (the
                             # cut ponytail's shadow was a grey band there, and its texture carried dark specks)
+TOP_STRANDS = dict(elev=(45.0, 55.0), gap=(0.001, 0.002, 0.005, 0.007), own=0.001, lift=0.0005)
+# ribbons of the GLB's hair over the top of its head (above `elev` degrees round the head's centre, fading in) with
+# the surface 1-7 mm under them (fading in to 2 mm, out from 5) settle `lift` over it (m)
+NAPE_SHELF = dict(step=0.001, gap=0.00015, rise=0.015, below=0.004, normals=0.004, facing=0.5, dz=0.0005, dth=2.5)
+# the GLB's hair cap ends over the back of the neck in a level shelf: where the neck's outline steps out by more than
+# `step` going up, the cap is pulled in to `gap` over the neck's line (extrapolated from `below` under the shelf),
+# the pull fading out over `rise` above it; normals within `normals` of it turn to the line's, and its faces there
+# facing out less than `facing` (cosine) go; rays every dz (m) and dth (deg) round the neck
+NAPE_DOME = (0.001, 0.004, 5)    # ... and only up to this far under the dome's lower rim, fading out over this
+                                 # height (m), per this many degrees round the neck
 NAPE_HAIR = dict(strands=14000, points=20, step=0.004, lift=(0.0008, 0.004), radius=0.00006, width=0.045,
                  nape=3.0, wander=0.0015, seed=7)    # hair over the back of the head into the tie: lift = height
                      # above the surface at the root and at the tie; roots are 1 + nape times as dense under the
@@ -60,6 +72,7 @@ BRA_LIFT = 0.0015    # the GLB's bra stands this far off our skin
 STRAY_OFF = 0.0065   # half-faded GLB vertices further than this off our pressed skin are faded out
 BRA_TEXEL = (-0.02, 0.01)   # texel blue minus green (linear): skin below, the bra's pink above (bra edge zone alpha)
 EDGE_DEPTH = 0.0015  # our skin under the bra edge's cut-out triangles: this far under them (it shows through them)
+BACK_GLOW = 0.6      # the GLB's back faces (its inside, seen through slits) glow in its hair's colour this bright
 CONFORM_REACH = 0.04 # under the opaque GLB, our surface within this distance is pressed in ...
 CONFORM_DEPTH = 0.004    # ... to this far below it
 HEAD_PARTS = ("Eyes", "Eyelashes", "Lashes", "BrowHairs", "Teeth", "Tongue", "MouthInner", "Hair", "ScalpHair", "Bangs",
@@ -656,6 +669,112 @@ def _open_armholes(am, rig):
     fade[near] *= alpha; _set_attr(am, "aifade", fade)
     return int((alpha < 0.5).sum())
 
+def _settle_top_strands(am, hc):
+    """On top of the head the GLB's hair has ribbons of strands lying 2-5 mm over its surface: seen against the sky
+    from the side, the gap under them drew a wire hoop round the head. There (TOP_STRANDS) a hair vertex with the
+    GLB's surface under it (towards the head's centre `hc`; its own ribbon's other side, within `own`, is skipped)
+    moves down onto it, `lift` over it, the ribbon's thickness kept; the move fades in and out with the gap's size (a
+    ribbon's roots on the surface stay, and further out lies the hair's volume) and with the height round the head
+    (the bangs and the hair's sides keep their layers). Rest pose, the rig's space. Returns the vertices moved."""
+    from mathutils.bvhtree import BVHTree
+    P = TOP_STRANDS; hc = np.array(tuple(hc)); g0, g1, g2, g3 = P["gap"]
+    co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    hair = _vertex_rgb(am) @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA
+    D = co - hc; r = np.linalg.norm(D, axis=1); U = D / r[:, None]
+    w = _smooth((np.degrees(np.arcsin(U[:, 2])) - P["elev"][0]) / (P["elev"][1] - P["elev"][0]))
+    bm = bmesh.new(); bm.from_mesh(am); tree = BVHTree.FromBMesh(bm); bm.free()
+    move = np.zeros(len(co))
+    for i in np.nonzero(hair & (w > 0))[0]:
+        p = Vector(co[i]); d = Vector(tuple(-U[i])); o = p + d * 1e-5; own = 0.0
+        for _ in range(4):
+            loc, _, _, _ = tree.ray_cast(o, d, g3)
+            if loc is None: break
+            t = (loc - p).length
+            if t < P["own"]: own = t; o = loc + d * 1e-5; continue
+            move[i] = (t - own - P["lift"]) * w[i] * _smooth((t - g0) / (g1 - g0)) * (1 - _smooth((t - g2) / (g3 - g2)))
+            break
+    move = np.maximum(move, 0.0)
+    am.vertices.foreach_set("co", (co - U * move[:, None]).ravel()); am.update()
+    return int((move > 1e-4).sum())
+
+def _neck_axis_y(co, nz):
+    """y of the GLB's neck's axis (taken upright, at x = 0): the middle of its outline 2 cm above the neck bone."""
+    slab = (np.abs(co[:, 2] - nz - 0.02) < 0.0015) & (np.abs(co[:, 0]) < 0.03)
+    return (co[slab, 1].min() + co[slab, 1].max()) / 2
+
+def _flatten_nape_shelf(am, rig):
+    """The GLB's hair cap ends at the back of the neck in a level shelf: the cap's lower edge stands up to 5 mm off the
+    neck, which runs on up under it, and every render showed a line round the nape (painting the cap the neck's colour
+    left its edge's shading). Rays in from around the neck's axis find, at each angle, where its outline steps out
+    going up, and by how much; the cap above is pulled in towards the axis onto the neck's line, extrapolated upwards
+    from below the shelf (NAPE_SHELF), the pull fading out upwards. Vertices are never pulled under that line: the
+    neck under the shelf stays where it is, and the shelf's own faces fold flat onto it; those left facing in or down
+    go, and the normals near the shelf turn to the line's. Rest pose, the rig's space.
+    Returns the largest step (mm), the vertices moved and the fold's faces removed."""
+    from mathutils.bvhtree import BVHTree
+    P = NAPE_SHELF; B = rig.data.bones; nz = B["neck01"].head_local.z
+    co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3)
+    rgb = _vertex_rgb(am); hair = rgb @ np.array([0.30, 0.59, 0.11]) < HAIR_LUMA
+    yc = _neck_axis_y(co, nz)
+    back = (co[:, 1] > yc) & (np.abs(co[:, 0]) < 0.05)
+    zh = np.percentile(co[back & hair & (co[:, 2] > nz + 0.03), 2], 5)        # the hairline (as _tint_nape)
+    if "dome" in am.attributes: hair |= _get_attr(am, "dome") > 0.5
+    vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi)
+    ls = np.empty(len(am.polygons), np.int64); am.polygons.foreach_get("loop_start", ls)
+    hair_face = np.add.reduceat(hair[vi].astype(float), ls) / np.diff(np.r_[ls, len(vi)]) > 0.5
+    bm = bmesh.new(); bm.from_mesh(am); tree = BVHTree.FromBMesh(bm); bm.free()
+    zs = np.arange(nz + 0.02, zh, P["dz"]); ths = np.radians(np.arange(-90, 90 + P["dth"] / 2, P["dth"]))
+    nb = int(round(P["below"] / P["dz"])); out = []                  # per angle: shelf height, step, line under it
+    for th in ths:
+        d = Vector((math.sin(th), math.cos(th), 0)); r = np.full(len(zs), np.nan)
+        for k, z in enumerate(zs):                 # up the skin to the hair (the hair's own bulge is not the shelf)
+            c = Vector((0, yc, z)); loc, n, fi, _ = tree.ray_cast(c + d * 0.25, -d, 0.25)
+            if loc is not None and hair_face[fi]: break
+            if loc is not None and n.dot(d) > 0.2: r[k] = (loc - c).length
+        dj = np.diff(r); k = int(np.nanargmax(dj)) if np.isfinite(dj).any() else 0
+        lo = r[max(0, k - nb):k + 1]; ok = np.isfinite(lo)
+        if k < nb or dj[k] < P["step"] or ok.sum() < 3: out.append((np.nan, 0.0, 0.0, 0.0)); continue
+        b, a = np.polyfit(zs[max(0, k - nb):k + 1][ok] - zs[k], lo[ok], 1)
+        up = slice(k + 1, k + 1 + nb // 2)              # the step: the cap over the line just above (the ray's first
+        out.append((zs[k], np.nanmax(r[up] - a - b * (zs[up] - zs[k])), a, b))      # sample up may hit the fold)
+    zl, st, a, b = np.array(out).T
+    if not (st > 0).any(): return 0.0, 0, 0
+    st = np.where(np.abs(zl - np.nanmedian(zl)) < 3 * P["below"], st, 0.0)       # the shelf is level: other steps
+    ok = np.nonzero(st > 0)[0]; gap = np.arange(ok[0], ok[-1] + 1)                 # (an ear, a strand) are not it;
+    zl, st, a, b = (np.where(st > 0, x, 0.0) for x in (zl, st, a, b))              # angles inside its span where a
+    for x in (zl, st, a, b): x[gap] = np.interp(gap, ok, x[ok])                    # speck of hair cut the ray short
+    zl[st == 0] = np.median(zl[ok])                                                # take their neighbours' step
+    th_v = np.arctan2(co[:, 0], co[:, 1] - yc); r_v = np.hypot(co[:, 0], co[:, 1] - yc)
+    I = lambda y: np.interp(th_v, ths, y)
+    zl_v, st_v = I(zl), I(st); line = I(a) + I(b) * (co[:, 2] - zl_v)
+    pull = np.clip(r_v - line - P["gap"], 0.0, np.maximum(st_v - P["gap"], 0.0)) * (1 - _smooth((co[:, 2] - zl_v) / P["rise"]))
+    pull = np.where((co[:, 2] >= zl_v - P["dz"]) & (np.abs(th_v) < math.pi / 2), pull, 0.0)
+    co[:, 0] -= np.sin(th_v) * pull; co[:, 1] -= np.cos(th_v) * pull
+    am.vertices.foreach_set("co", co.ravel()); am.update()
+    # the shelf's edge was a fold; flattened, its faces that face in, or down, lay outermost: shaded from behind or
+    # with the light under their own plane (Cycles' shadow terminator), they drew a dark line. They go (faces only:
+    # vertex indices stay); the neck under the shelf and the pulled-in cap overlap there and close the gap
+    cen = np.empty(len(am.polygons) * 3); am.polygons.foreach_get("center", cen); cen = cen.reshape(-1, 3)
+    fn = np.empty(len(am.polygons) * 3); am.polygons.foreach_get("normal", fn); fn = fn.reshape(-1, 3)
+    th_f = np.arctan2(cen[:, 0], cen[:, 1] - yc); J = lambda y: np.interp(th_f, ths, y); zl_f = J(zl)
+    fold = ((J(st) > 0) & (np.abs(th_f) < math.pi / 2) & (np.abs(cen[:, 2] - zl_f) < P["normals"])
+            & (fn[:, 0] * np.sin(th_f) + fn[:, 1] * np.cos(th_f) < P["facing"])
+            & (np.hypot(cen[:, 0], cen[:, 1] - yc) - J(a) - J(b) * (cen[:, 2] - zl_f) < P["gap"] + 0.001))
+    if fold.any():
+        bm = bmesh.new(); bm.from_mesh(am); bm.faces.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[bm.faces[i] for i in np.nonzero(fold)[0]], context="FACES_ONLY")
+        for e in [e for e in bm.edges if not e.link_faces]: bm.edges.remove(e)       # (the vertices stay)
+        bm.to_mesh(am); bm.free(); am.update()
+    vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi)
+    # the GLB's normals at the shelf's edge leaned down, under the shelf: folded flat it still rendered as a dark line.
+    # Near the shelf they turn to the neck line's (radial, tilted by its slope)
+    w = np.where((st_v > 0) & (np.abs(th_v) < math.pi / 2), 1 - _smooth(np.abs(co[:, 2] - zl_v) / P["normals"]), 0.0)
+    nl = np.stack([np.sin(th_v), np.cos(th_v), -I(b)], 1); nl /= np.linalg.norm(nl, axis=1)[:, None]
+    am.calc_normals_split(); ln = np.empty(len(am.loops) * 3); am.loops.foreach_get("normal", ln); ln = ln.reshape(-1, 3)
+    ln = ln * (1 - w[vi])[:, None] + nl[vi] * w[vi][:, None]; ln /= np.linalg.norm(ln, axis=1)[:, None]
+    am.normals_split_custom_set(ln.tolist()); am.update()
+    return round(float(st.max()) * 1000, 1), int((pull > 1e-4).sum()), int(fold.sum())
+
 def _tint_nape(am, rig, bs):
     """Under the GLB's hairline at the back of the neck its texture is dark: a band of hair under the hairline and
     specks further down. There (point attribute 'napetint') texels darker than the neck below take its colour, by
@@ -671,6 +790,16 @@ def _tint_nape(am, rig, bs):
     side = 1 - _smooth((np.abs(co[:, 0]) - 0.05) / 0.03)
     zone = (co[:, 1] > yc - 0.04) & (co[:, 2] > nz - 0.04)        # (the nape's hollow lies level with the neck bone)
     w = np.where(zone & ~dome, side * _smooth((zh - NAPE_TOP - co[:, 2]) / 0.01) * (1 - _get_attr(am, "isbra")), 0.0)
+    if dome.any():         # and, round the back, only under the dome's lower rim, angle by angle: the hairline above
+        gap, soft, step = NAPE_DOME       # the nape lies lower than zh, and the GLB's hair round the dome took the
+        th = np.degrees(np.arctan2(co[:, 0], co[:, 1] - _neck_axis_y(co, nz)))      # neck's colour (skin-coloured
+        tb, zb = [], []                                                              # streaks fanning from it)
+        for t in np.arange(-90, 90 + step / 2, step):
+            m = dome & (np.abs(th - t) < step / 2)
+            if m.sum() >= 5: tb.append(t); zb.append(co[m, 2].min() - gap)
+        if tb:
+            top = np.interp(th, [tb[0] - 20] + tb + [tb[-1] + 20], [zh] + zb + [zh])
+            w = w * _smooth((top - co[:, 2]) / soft)
     ref = back & ~hair & (np.abs(co[:, 0]) < 0.04) & (co[:, 2] > zh - 0.10) & (co[:, 2] < zh - 0.06)
     c = np.median(rgb[ref], 0); lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
     luma = float(lin @ np.array([0.2126, 0.7152, 0.0722]))
@@ -915,6 +1044,23 @@ def _bra_cut_alpha(nt, fade):
     out = node("ShaderNodeMath", "BraCutAlpha", operation="MULTIPLY"); nt.links.new(fade, out.inputs[0]); nt.links.new(keep.outputs[0], out.inputs[1])
     return out.outputs[0]
 
+def _backface_fill(am, nt, bs):
+    """The GLB is a shell with slits and pinholes, most at its hairline: round the dome closing the ponytail's opening
+    and between its hair cap and the skin. Through them the far side of its inside showed: unlit, as black specks, or
+    lit through the opening, as a fan of skin-coloured streaks under the hair. Its back faces now glow in its hair's
+    colour (the dome's, linear), dimmed (BACK_GLOW), and keep the front's alpha: a slit reads as hair."""
+    def node(kind, name):
+        n = nt.nodes.get(name) or nt.nodes.new(kind); n.name = name; return n
+    c = np.median(_vertex_rgb(am)[_get_attr(am, "dome") > 0.5], 0); c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+    geo = node("ShaderNodeNewGeometry", "BackGeo"); em = node("ShaderNodeEmission", "BackGlow")
+    for lk in em.inputs["Color"].links: nt.links.remove(lk)
+    em.inputs["Color"].default_value = (*c, 1); em.inputs["Strength"].default_value = BACK_GLOW
+    tp = node("ShaderNodeBsdfTransparent", "BackClear"); cl = node("ShaderNodeMixShader", "BackAlpha")
+    nt.links.new(bs.inputs["Alpha"].links[0].from_socket, cl.inputs[0]); nt.links.new(tp.outputs[0], cl.inputs[1]); nt.links.new(em.outputs[0], cl.inputs[2])
+    mx = node("ShaderNodeMixShader", "BackFill"); nt.links.new(geo.outputs["Backfacing"], mx.inputs[0])
+    nt.links.new(bs.outputs[0], mx.inputs[1]); nt.links.new(cl.outputs[0], mx.inputs[2]); nt.links.new(mx.outputs[0], out.inputs["Surface"])
+
 def attach(ai, hf):
     """Seam fades as alpha, mask what the GLB covers, hide our head and bra, tone our skin, tie our ponytail on."""
     import mhlib, mhpose
@@ -927,6 +1073,9 @@ def attach(ai, hf):
     bs.inputs["Roughness"].default_value = 0.55
     _clean_texture(ai, bs.inputs["Base Color"].links[0].from_node)
     _hair_shine(bs)
+    shelf = _flatten_nape_shelf(am, rig)
+    to_rig = rig.matrix_world.inverted(); hc = to_rig @ Vector(hf["head_c"])
+    settled = _settle_top_strands(am, hc)
     nape = _tint_nape(am, rig, bs)
     sk = bpy.data.materials["Skin"]; snt = sk.node_tree; sb = next(n for n in snt.nodes if n.type == "BSDF_PRINCIPLED")
     if snt.nodes.get("AITone") is None and sb.inputs["Base Color"].links:
@@ -938,7 +1087,7 @@ def attach(ai, hf):
     # what the opaque GLB covers (rest pose: both in the rig's rest space): along each of our vertices' normals, the
     # GLB's surface within COVER_NEAR is opaque. (Testing for nearby opaque GLB vertices instead hid our shoulder next
     # to the GLB's bra strap, where the GLB's own skin had faded out and been deleted: a hole showing its inside.)
-    to_rig = rig.matrix_world.inverted(); lifted = _lift_bra(am, body, to_rig)
+    lifted = _lift_bra(am, body, to_rig)
     fade = _get_attr(am, "aifade")
     vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi)
     ls = np.empty(len(am.polygons), np.int64); am.polygons.foreach_get("loop_start", ls)
@@ -946,8 +1095,8 @@ def attach(ai, hf):
     ring = (_get_attr(am, "bracut") > 0.5) & (_get_attr(am, "isbra") <= 0.3)     # skin cut from the bra's edge's triangles:
     edge_face = np.maximum.reduceat(ring[vi].astype(np.int8), ls) > 0; face_cover = np.where(edge_face, 0.0, face_fade)
     bm = bmesh.new(); bm.from_mesh(am); tree = BVHTree.FromBMesh(bm); bm.free()
-    hc = to_rig @ Vector(hf["head_c"])
     bangs = _tint_bangs(am, hc, mhlib.eye_level(body)[0], tree, bs)
+    _backface_fill(am, nt, bs)
     def covered(ob):           # shrunk by COVER_RINGS: our faces are ~1 cm, and masking one at the GLB's edge cut a
         M = to_rig @ ob.matrix_world; R3 = M.to_3x3()                  # jagged hole that showed the GLB's inside
         hid = np.zeros(len(ob.data.vertices), bool)
@@ -962,7 +1111,7 @@ def attach(ai, hf):
     for i in np.nonzero(above)[0]: above[i] = face_cover[tree.find_nearest(Vector(Pr[i]))[2]] > 0.99  # opaque: beside
     above = _shrink(body.data, above, COVER_RINGS)          # the straps its skin is gone, and our shoulders showed a hole
     lg = bpy.data.objects.get("Leggings")
-    info = {"nape_tinted": nape, "bangs_tinted": bangs, "bra_lifted": lifted, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above, shallow=edge_face)}}
+    info = {"nape_shelf": shelf, "top_strands_settled": settled, "nape_tinted": nape, "bangs_tinted": bangs, "bra_lifted": lifted, "bra_panels": panels, "conformed": {"Body": _conform(body, tree, face_fade, to_rig, above, shallow=edge_face)}}
     if lg is not None: info["conformed"]["Leggings"] = _conform(lg, tree, face_fade, to_rig, np.zeros(len(lg.data.vertices), bool), shallow=edge_face)
     hidden = set(covered(body)) | set(np.nonzero(above)[0].tolist()) | set(mhlib.covered_by(body, ["Leggings"]))
     info["body_masked"] = _mask(body, "covered", sorted(hidden))
