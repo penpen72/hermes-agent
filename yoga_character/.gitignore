@@ -52,3 +52,6 @@ crop_*.png
 /neck_check.png
 /bind_*.png
 /rev_*.png
+# the film (film/README.md): downloaded assets and render outputs
+/film/assets/
+/film/out/
