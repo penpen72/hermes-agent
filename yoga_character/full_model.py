@@ -24,7 +24,7 @@ model's own relaxed fingers (`REST_CURL`).
 """
 import bpy, bmesh, json, math, os
 import numpy as np
-from mathutils import Vector, Matrix
+from mathutils import Vector, Matrix, Quaternion
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
@@ -648,12 +648,57 @@ def build(log=print):
     return {"place": c["place"], "transfer": info}
 
 
+TWIST = (("upperleg01", "upperleg02", 0.5), ("upperarm01", "upperarm02", 0.5), ("lowerarm02", "wrist", 0.5))
+# (bone, the next one along the limb, the child's share of their twist). The IK pole turns the whole limb at its root:
+# warrior II's front thigh, turned out 90 degrees, all of it where the thigh meets the pelvis, pinched to a bow tie there.
+
+def _bake():
+    """The evaluated pose (IK, tracking) as plain local transforms; constraints and their targets removed."""
+    r = rig(); bpy.context.view_layer.update(); q = [b for b in r.data.bones if b.parent is None]; seq = []
+    while q:
+        b = q.pop(0); seq.append(b); q.extend(b.children)
+    M = {b.name: r.pose.bones[b.name].matrix.copy() for b in seq}; basis = {}
+    for b in seq:
+        R = b.matrix_local
+        basis[b.name] = (R.inverted() @ b.parent.matrix_local @ M[b.parent.name].inverted() @ M[b.name]) if b.parent \
+            else R.inverted() @ M[b.name]
+    for pb in r.pose.bones:
+        for c in list(pb.constraints): pb.constraints.remove(c)
+    for o in list(bpy.data.objects):
+        if o.name.startswith("IKT_"): bpy.data.objects.remove(o, do_unlink=True)
+    for n, B in basis.items(): r.pose.bones[n].matrix_basis = B
+    bpy.context.view_layer.update()
+
+def _spread_twist():
+    """Share each limb's twist between a bone and its twist segment (TWIST); every bone below keeps its place: the parent
+    turns by -phi about its own axis and the child by phi about that same axis in its frame."""
+    r = rig(); y = Vector((0, 1, 0)); out = {}
+    def twist_of(qq, axis):
+        t = 2 * math.atan2(Vector((qq.x, qq.y, qq.z)).dot(axis), qq.w); return (t + math.pi) % (2 * math.pi) - math.pi
+    for a, b, k in TWIST:
+        for s, _ in SIDES:
+            A, B = r.pose.bones[a + "." + s], r.pose.bones[b + "." + s]
+            if B.parent is None or B.parent.name != A.name: continue
+            Rab = (A.bone.matrix_local.inverted() @ B.bone.matrix_local).to_quaternion()
+            axis_b = (Rab.inverted() @ y).normalized()
+            qa, qb = A.matrix_basis.to_quaternion(), B.matrix_basis.to_quaternion()
+            ta, tb = twist_of(qa, y), twist_of(qb, axis_b)
+            phi = k * (ta + tb) - tb            # the child ends with its share (again: 0, so the film can call it per frame)
+            la, sa = A.matrix_basis.to_translation(), A.matrix_basis.to_scale()
+            lb, sb = B.matrix_basis.to_translation(), B.matrix_basis.to_scale()
+            qa2 = qa @ Quaternion(y, -phi); qb2 = Quaternion(axis_b, phi) @ qb
+            A.matrix_basis = Matrix.LocRotScale(la, qa2, sa); B.matrix_basis = Matrix.LocRotScale(lb, qb2, sb)
+            out[a + "." + s] = round(math.degrees(phi), 1)
+    bpy.context.view_layer.update()
+    return out
+
 def on_pose():
-    """Called by mhpose.ground() at the end of every pose: the ponytail hangs for this pose. Each chain bone turns from
-    where the head carried it back toward the direction it hangs at rest (PONY["keep"]), its tail kept off the body
-    and the floor."""
+    """Called by mhpose.ground() at the end of every pose: the pose is baked and each limb's twist shared with its twist
+    segment (_spread_twist); the ponytail hangs for the pose. Each chain bone turns from where the head carried it back
+    toward the direction it hangs at rest (PONY["keep"]), its tail kept off the body and the floor."""
+    _bake(); twist = _spread_twist()
     r = rig(); names = ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
-    if any(n not in r.pose.bones for n in names): return None
+    if any(n not in r.pose.bones for n in names): return twist
     for n in names: r.pose.bones[n].matrix_basis = Matrix.Identity(4)   # from where the head carries it (idempotent:
     bpy.context.view_layer.update()                                       # the film calls it on blended poses too)
     low = bpy.data.objects[NAME + "Low"]; dg = bpy.context.evaluated_depsgraph_get(); ev = low.evaluated_get(dg)
@@ -687,4 +732,4 @@ def on_pose():
         pb.matrix = Matrix.Translation(hp) @ q.to_matrix().to_4x4() @ Matrix.Translation(-hp) @ pb.matrix
         bpy.context.view_layer.update()
         moved.append(round(math.degrees(rigid.angle(d)), 1))
-    return moved
+    return {"twist": twist, "ponytail_deg": moved}
