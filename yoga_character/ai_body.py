@@ -85,6 +85,9 @@ LIP_SEAM = dict(front=0.004, mid=0.003, split=0.62, rise=1.5, fade=(0.85, 1.05))
 # to the upper's (the lower lip is the fuller), rising to the corners as |x|^rise, faded out from fade[0] to fade[1]
 # of the way to them
 LIPS = (0.09, 0.057, 0.003)   # the lips lie this far under our eyes (m), their box grown by this (_mouth)
+LIP_EVEN = dict(grid=0.0002, sigma=0.0008, fade=0.003, behind=0.012, passes=3000)   # the lips' surface laid on its
+# front: a depth map (this grid) blurred by sigma, over the _mouth box fading out `fade` past it (vertices more than
+# `behind` under the front stay); untangled across in at most `passes`
 BRA_SMOOTH = (10, 0.5, -0.53)   # Taubin passes over the GLB's bra (lambda, mu: smoothing without shrinking)
 STRAY_OFF = 0.0065   # half-faded GLB vertices further than this off our pressed skin are faded out
 BRA_TEXEL = (-0.02, 0.01)   # texel blue minus green (linear): skin below, the bra's pink above (bra edge zone alpha)
@@ -220,6 +223,70 @@ def _lip_seam(me, ez, vi):
     w *= np.abs(d) < 0.003
     return d[vi].reshape(-1, 3), w[vi].reshape(-1, 3), (round(z0 - ez, 4), round(zc - ez, 4), round(xc, 4))
 
+def _blur2(a, valid, sigma):
+    """Gaussian blur (sigma in cells) of a 2D map over its valid cells (normalised: the others do not count)."""
+    r = int(3 * sigma) + 1; k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    def conv(x):
+        x = np.apply_along_axis(lambda v: np.convolve(v, k, "same"), 0, x)
+        return np.apply_along_axis(lambda v: np.convolve(v, k, "same"), 1, x)
+    w = conv(valid.astype(float)); return conv(np.where(valid, a, 0.0)) / np.maximum(w, 1e-9), w > 1e-3
+
+def _even_lips(am, ez):
+    """The GLB's lips fold at their edges: the lower lip's rim turns under itself, and the line where the lips meet
+    zigzags. From the front, the folds read as a torn, doubled lower lip, and their backward-facing middles as dark
+    specks. Rest pose, the rig's space, looking along +y. Inside the _mouth box the surface is untangled across
+    (x, z: each vertex moves towards its neighbours' mean, the box's rim held, until no triangle faces backwards) and
+    laid on its own front, a depth map blurred by LIP_EVEN["sigma"] (out to LIP_EVEN["fade"] past the box, the depth
+    alone, fading); its normals become the map's. The texture follows by position (point attribute 'lip0': where each
+    vertex was; ai_texture.lips_front). Returns the vertices moved and the untangling's passes."""
+    from mathutils.bvhtree import BVHTree
+    P = LIP_EVEN; g = P["grid"]
+    co = np.empty(len(am.vertices) * 3); am.vertices.foreach_get("co", co); co = co.reshape(-1, 3); co0 = co.copy()
+    lo, hi = _mouth(am, ez)
+    out = np.linalg.norm(np.maximum(np.maximum(lo - co, co - hi), 0)[:, [0, 2]], axis=1)
+    w = (1 - _smooth(out / P["fade"])) * (co[:, 1] > lo[1] - 0.01) * (co[:, 1] < hi[1] + 0.01)
+    vi = np.empty(len(am.loops), np.int64); am.loops.foreach_get("vertex_index", vi); T = vi.reshape(-1, 3)
+    pad = P["fade"] + 4 * P["sigma"]; a, b = lo - pad, hi + pad
+    near = np.all((co[T] > a - 0.01) & (co[T] < b + 0.01), 2).all(1); used, Tn = np.unique(T[near], return_inverse=True)
+    bvh = BVHTree.FromPolygons([tuple(v) for v in co[used]], Tn.reshape(-1, 3).tolist())
+    xs, zs = np.arange(a[0], b[0], g), np.arange(a[2], b[2], g); depth = np.full((len(zs), len(xs)), np.nan)
+    for i, z in enumerate(zs):
+        for j, x in enumerate(xs):
+            hit = bvh.ray_cast((x, a[1] - 0.05, z), (0, 1, 0), 0.2)[0]
+            if hit is not None: depth[i, j] = hit.y
+    f, ok = _blur2(depth, np.isfinite(depth), P["sigma"] / g); fz, fx = np.gradient(f, g)
+    def at(m, x, z):                                          # bilinear
+        u = np.clip((x - a[0]) / g, 0, len(xs) - 1.001); v = np.clip((z - a[2]) / g, 0, len(zs) - 1.001)
+        j, i = u.astype(int), v.astype(int); du, dv = u - j, v - i
+        return m[i, j] * (1 - du) * (1 - dv) + m[i, j + 1] * du * (1 - dv) + m[i + 1, j] * (1 - du) * dv + m[i + 1, j + 1] * du * dv
+    on = np.nonzero(w > 0)[0]; front = at(f, co[on, 0], co[on, 2])
+    w[on] *= (at(ok.astype(float), co[on, 0], co[on, 2]) > 0.99) * (np.abs(co[on, 1] - front) < P["behind"])
+    # untangle, welded (glTF splits vertices along texture seams)
+    _, inv = np.unique(np.round(co / 2e-6).astype(np.int64), axis=0, return_inverse=True); inv = inv.ravel(); m = inv.max() + 1
+    X = np.zeros((m, 3)); X[inv] = co; free = np.zeros(m, bool); free[inv] = (out == 0) & (w > 0.999)
+    Tw = inv[T]; tri = free[Tw].any(1); Tf = Tw[tri]
+    E = np.unique(np.sort(np.r_[Tf[:, [0, 1]], Tf[:, [1, 2]], Tf[:, [2, 0]]], 1), axis=0)
+    ea, eb = np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]]; deg = np.maximum(np.bincount(ea, minlength=m), 1)
+    flipped = lambda: int((np.cross(X[Tf[:, 1]] - X[Tf[:, 0]], X[Tf[:, 2]] - X[Tf[:, 0]])[:, 1] > 0).sum())
+    passes = 0
+    while flipped() and passes < P["passes"]:
+        for _ in range(10):
+            for k in (0, 2):
+                mean = np.bincount(ea, weights=X[eb, k], minlength=m) / deg
+                X[free, k] += 0.5 * (mean[free] - X[free, k])
+        passes += 10
+    co[:, [0, 2]] = X[inv][:, [0, 2]]
+    on = np.nonzero(w > 0)[0]; x, z = co[on, 0], co[on, 2]
+    n = np.stack([at(fx, x, z), -np.ones(len(on)), at(fz, x, z)], 1); n /= np.linalg.norm(n, axis=1, keepdims=True)
+    co[on, 1] += w[on] * (at(f, x, z) - co[on, 1])
+    am.calc_normals_split(); ln = np.empty(len(am.loops) * 3); am.loops.foreach_get("normal", ln); ln = ln.reshape(-1, 3)
+    vn = np.zeros((len(co), 3)); vn[on] = n; lw = w[vi][:, None]
+    ln = ln * (1 - lw) + vn[vi] * lw; ln /= np.maximum(np.linalg.norm(ln, axis=1, keepdims=True), 1e-12)
+    am.vertices.foreach_set("co", co.ravel()); am.normals_split_custom_set(ln)
+    if am.attributes.get("lip0") is None: am.attributes.new("lip0", "FLOAT_VECTOR", "POINT")
+    am.attributes["lip0"].data.foreach_set("vector", co0.astype(np.float32).ravel()); am.update()
+    return {"moved": len(on), "passes": passes, "still_flipped": flipped()}
+
 def _clean_texture(ai, node, ez):
     """The GLB's base colour without the hair-brown slivers along its islands' edges on the body and the lips
     (ai_texture.py, cached in ai_ref/ with the key of the triangles kept and of the script)."""
@@ -233,15 +300,20 @@ def _clean_texture(ai, node, ez):
                                                                              # sliver on the strap's inner edge)
     lo, hi = _mouth(me, ez); P = z.reshape(-1, 3)[vi]
     mouth = np.all((P > lo) & (P < hi), 1).reshape(-1, 3).all(1)
+    xyz = P.reshape(-1, 3, 3).astype(np.float32); xyz0 = xyz.copy()
+    if me.attributes.get("lip0") is not None:                    # where _even_lips found the vertices
+        l0 = np.empty(len(me.vertices) * 3, np.float32); me.attributes["lip0"].data.foreach_get("vector", l0)
+        xyz0 = l0.reshape(-1, 3)[vi].reshape(-1, 3, 3); mouth |= np.abs(xyz0 - xyz)[..., [0, 2]].max((1, 2)) > 1e-7
     seam, seamw, line = _lip_seam(me, ez, vi); seamw = np.where(mouth[:, None], seamw, 0.0)
-    key = hashlib.sha1(uv.tobytes() + low.tobytes() + mouth.tobytes() + seam.astype(np.float32).tobytes()
+    key = hashlib.sha1(uv.tobytes() + low.tobytes() + mouth.tobytes() + seam.astype(np.float32).tobytes() + xyz[mouth].tobytes()
+                       + xyz0[mouth].tobytes()
                        + open(TEXTURE, "rb").read()).hexdigest()[:16]
     src, out = os.path.join(ai_face.REF, "texture.png"), os.path.join(ai_face.REF, "texture_clean.png")
     if not os.path.exists(src):
         c = node.image.copy(); c.filepath_raw = src; c.file_format = "PNG"; c.save(); bpy.data.images.remove(c)
     if not os.path.exists(out) or open(out + ".key").read() != key:
         tri = os.path.join(ai_face.REF, "uv.npz"); np.savez(tri, uv=uv.reshape(-1, 3, 2), tri=vi.reshape(-1, 3), low=low, mouth=mouth,
-                                                          seam=seam.astype(np.float32), seamw=seamw.astype(np.float32))
+                                                          seam=seam.astype(np.float32), seamw=seamw.astype(np.float32), xyz=xyz, xyz0=xyz0)
         subprocess.run(["uv", "run", "-q", "--with", "numpy>=1.26,<3", "--with", "scipy>=1.11,<2", "--with", "pillow>=10,<12",
                         "python", "-I", TEXTURE, tri, src, out], check=True)
         os.remove(tri); open(out + ".key", "w").write(key)
@@ -297,8 +369,9 @@ def trim(ai, label, sdist, piece, hf, rig):
     whole = np.bincount(piece, weights=tail.astype(float), minlength=npc) > 0.5 * cnt
     tail |= whole[piece]
     # the bra stays whole: near the armpit the arm's surface region reached onto its back panel, and our bare back
-    # showed through the hole (only skin is replaced by ours)
-    bra = _surface_blur(am, co, _is_bra(rgb), 4)
+    # showed through the hole (only skin is replaced by ours). Under the chin only: the lips are as pink, and the bra's
+    # smoothing and lift crumpled them
+    bra = _surface_blur(am, co, _is_bra(rgb) & (co[:, 2] < hf["chin"][2]), 4)
     arms = ((label > 0) | (np.isfinite(sdist) & (sdist > -ARM_CUT))) & (bra < 0.5)
     f_arm = np.maximum(np.where(np.isfinite(sdist), _smooth((-sdist - ARM_CUT) / ARM_FADE), 1.0), _smooth(2 * bra - 0.5))
     _set_attr(am, "aifade", f_arm)
@@ -1225,7 +1298,8 @@ def attach(ai, hf):
     at = nt.nodes.get("AIFade") or nt.nodes.new("ShaderNodeAttribute"); at.name = "AIFade"; at.attribute_name = "aifade"
     nt.links.new(_bra_cut_alpha(nt, at.outputs["Fac"]), bs.inputs["Alpha"]); mat.blend_method = "HASHED"
     bs.inputs["Roughness"].default_value = 0.55
-    lips = _clean_texture(ai, bs.inputs["Base Color"].links[0].from_node, mhlib.eye_level(body)[0])
+    evened = _even_lips(am, mhlib.eye_level(body)[0])
+    lips = {**_clean_texture(ai, bs.inputs["Base Color"].links[0].from_node, mhlib.eye_level(body)[0]), "lips_evened": evened}
     _hair_shine(bs)
     shelf = _flatten_nape_shelf(am, rig)
     to_rig = rig.matrix_world.inverted(); hc = to_rig @ Vector(hf["head_c"])
