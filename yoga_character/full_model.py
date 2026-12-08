@@ -47,6 +47,8 @@ SMOOTH = 4                  # weight smoothing passes over the model's surface (
 MAX_INFL = 6
 PIT_SMOOTH = 80             # extra smoothing passes in the armpit folds (ctx["pits"]: ellipsoids below the shoulders)
 PIT = ((0.035, 0.0, 0.11), (0.05, 0.08, 0.10))   # armpit ellipsoid: centre offset in from/below the shoulder joint, radii
+CROTCH_MID = 0.004         # m: off the midline, a vertex takes no weight from the other leg
+GROIN = ((0.03, 0.0, 0.07), (0.07, 0.10, 0.08))  # groin ellipsoid: centre offset in from/below the hip joint, radii
 PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.15, 0.6, 0.9), margin=0.035)
 # ponytail: hair this far behind the skull centre (m, blend) is the ponytail; `keep`: how much each bone keeps the
 # direction it hangs in at rest (0 = carried by the head, 1 = keeps its world direction); `margin`: off the body
@@ -264,6 +266,10 @@ def _frames(r):
 
 def _group(r, root):
     b = r.data.bones[root]; return [b.name] + [c.name for c in b.children_recursive]
+
+def _leg_root(r, s):
+    p = r.data.bones["upperleg01." + s].parent
+    return p.name if p is not None and p.name.endswith("." + s) else "upperleg01." + s
 
 def _posed_body():
     """Our body as posed now (no mask, no subdivision): world points, normals, triangles, weights per bone."""
@@ -486,6 +492,14 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     Wm = np.zeros((nU, len(order) + PONY["bones"]), np.float32)
     for k in range(3): Wm[:, :len(order)] += W[tris[tri_of, k]] * bar[:, k:k + 1].astype(np.float32)
     order = order + ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
+    # each thigh moves only with its own leg: the model's thighs nearly touch at the crotch (1.5-2 cm), so inner-thigh
+    # vertices found the other leg's proxy surface and were dragged after it (a fin hanging from the crotch)
+    col = {n: j for j, n in enumerate(order)}
+    for s_, sg in SIDES:
+        other = "R" if s_ == "L" else "L"; wrong = sg * U[:, 0] > CROTCH_MID
+        for n in ctx["legs"][other]:
+            if n in col and n[:-1] + s_ in col:
+                j, k = col[n], col[n[:-1] + s_]; Wm[wrong, k] += Wm[wrong, j]; Wm[wrong, j] = 0
     # hair follows the head: brown texels, or anything well off the body, above the chin or behind the neck (the
     # shadowed cleavage is hair-brown too: it turned with the head)
     zone = (U[:, 2] > ctx["chin_z"]) | ((U[:, 1] > ctx["neck_y"] + 0.03) & (U[:, 2] > ctx["neck_z"] - HAIR_LOW))
@@ -505,9 +519,10 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     e = np.unique(np.sort(np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]], 1), axis=0)
     deg = np.bincount(e.ravel(), minlength=nU).astype(np.float32)
     Ws = _smooth(Wm, e, deg, SMOOTH)
-    # armpits: the torso/arm boundary in the closed fold is 1 cm wide; spread it so raised arms stretch a band, not a seam
+    # armpits and groins: the torso/limb boundary in a closed fold is 1 cm wide; spread it so a raised arm or a thigh
+    # lifted to the side stretches a band, not a seam (warrior II's front thigh pinched to a bow tie at the hip)
     f = np.zeros(nU, np.float32)
-    for c, rad in ctx["pits"]:
+    for c, rad in ctx["pits"] + ctx["groins"]:
         q = ((U - c) / rad) ** 2; f = np.maximum(f, np.clip(1 - q.sum(1), 0, 1))
     m = np.nonzero(f > 0)[0]
     if len(m):
@@ -516,7 +531,7 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     top = np.argsort(-Ws, 1)[:, :MAX_INFL]; keep = np.zeros_like(Ws, bool); np.put_along_axis(keep, top, True, 1)
     Ws = np.where(keep & (Ws > 0.004), Ws, 0); Ws /= np.maximum(Ws.sum(1, keepdims=True), 1e-9)
     return Ws[inv], order, Q, {"verts": nU, "flipped": flipped, "hair": int((hw > 0.5).sum()), "ponytail": int((pf > 0.5).sum()),
-                               "ponytail_len_m": round(float(L), 3), "armpit_verts": int(len(m)),
+                               "ponytail_len_m": round(float(L), 3), "band_verts": int(len(m)),
                                "dist_mm_p50": round(float(np.median(dist)) * 1000, 1),
                                "dist_mm_p50_below_neck": round(float(np.median(dist[U[:, 2] < ctx["neck_z"]])) * 1000, 1),
                                "zone": int(zone.sum()), "texel_hair": int(hair.sum()), "off": int((off > 0.5).sum())}
@@ -598,7 +613,10 @@ def build(log=print):
     ctx = {"neck_z": Sn[2], "neck_y": hh.y, "chin_z": float((Mmp[9][2] + Mmp[10][2]) / 2 - 0.045),
            "skull": np.array(hh + (ht - hh) * 0.4),
            "pits": [(np.array([sg * (Sn[0] - PIT[0][0]), Sn[1] + PIT[0][1], Sn[2] - PIT[0][2]]), np.array(PIT[1]))
-                    for s, sg in SIDES]}
+                    for s, sg in SIDES],
+           "groins": [(np.array([sg * (Hn[0] - GROIN[0][0]), Hn[1] + GROIN[0][1], Hn[2] - GROIN[0][2]]), np.array(GROIN[1]))
+                      for s, sg in SIDES],
+           "legs": {s: _group(r, _leg_root(r, s)) for s, _ in SIDES}}
     log("ctx", {k: (np.round(v, 3).tolist() if isinstance(v, np.ndarray) else v) for k, v in ctx.items() if k != "pits"},
         "mouth", np.round(Mmp[9], 3).tolist())
     Wv, names, Q, info = _transfer(ob, X, Np, tris, W, order, head_bones, ctx)
