@@ -444,20 +444,24 @@ def _downdog(tilt):
     ik("leg.L", fL, (hipL.x, hipL.y - 0.6, hipL.z - 0.3)); ik("leg.R", fR, (hipR.x, hipR.y - 0.6, hipR.z - 0.3))
     flat_foot("L", (0.05, -1.0), -DOWNDOG["heel_lift"]); flat_foot("R", (-0.05, -1.0), -DOWNDOG["heel_lift"])   # heels to the floor
 
+def _torso_turn(target):
+    """The rotation taking the torso's rest axis (lower spine to neck) onto `target`. (spine05 itself leans back with
+    the lumbar curve: its own direction is no measure of how far the torso turned.)"""
+    bones = rig().data.bones; M = rig().matrix_world
+    rest = (M @ bones["neck01"].head_local - M @ bones["spine05"].head_local).normalized()
+    return rest.rotation_difference(Vector(target).normalized())
+
 def _pelvis_tilt(spine, share):
-    """The pelvis turned with the torso (the complete model only): `share` of the lower spine's turn from its rest
-    direction goes to the root, so the hips flex at the hip joints. The assembled body's poses were tuned without it;
-    on the complete model the torso folding over an upright pelvis tore the buttocks' cleft and the groin open."""
+    """The pelvis turned with the torso (the complete model only): `share` of the torso's turn goes to the root, so the
+    hips flex at the hip joints. The assembled body's poses were tuned without it; on the complete model the torso
+    folding over an upright pelvis tore the buttocks' cleft and the groin open."""
     if skin() == "Body" or not share: return None
-    b = rig().data.bones["spine05"]; rest = (rig().matrix_world.to_3x3() @ b.y_axis).normalized()
-    q = rest.rotation_difference(Vector(spine).normalized())
-    return {"root": Quaternion().slerp(q, share)}
+    return {"root": Quaternion().slerp(_torso_turn(spine), share)}
 
 def _lower_spine(spine, share):
-    """spine05's direction halfway between the tilted pelvis and the torso line."""
-    b = rig().data.bones["spine05"]; rest = (rig().matrix_world.to_3x3() @ b.y_axis).normalized()
-    q = rest.rotation_difference(Vector(spine).normalized())
-    return tuple(Quaternion().slerp(q, share + (1 - share) / 2) @ rest)
+    """spine05's direction halfway between the tilted pelvis and the torso line (its lumbar lean kept)."""
+    b = rig().data.bones["spine05"]; rest = (rig().matrix_world.to_3x3() @ b.matrix_local.col[1].xyz).normalized()
+    return tuple(Quaternion().slerp(_torso_turn(spine), share + (1 - share) / 2) @ rest)
 
 DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=-0.6, pelvis=0.6)
 # neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,

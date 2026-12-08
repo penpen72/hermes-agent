@@ -49,7 +49,7 @@ PIT_SMOOTH = 80             # extra smoothing passes in the armpit folds (ctx["p
 PIT = ((0.035, 0.0, 0.11), (0.05, 0.08, 0.10))   # armpit ellipsoid: centre offset in from/below the shoulder joint, radii
 CROTCH_MID = 0.004         # m: off the midline, a vertex takes no weight from the other leg
 GROIN = ((0.03, 0.0, 0.07), (0.07, 0.10, 0.08))  # groin ellipsoid: centre offset in from/below the hip joint, radii
-PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.15, 0.6, 0.9), margin=0.035)
+PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.6, 0.9, 1.0), margin=0.035)
 # ponytail: hair this far behind the skull centre (m, blend) is the ponytail; `keep`: how much each bone keeps the
 # direction it hangs in at rest (0 = carried by the head, 1 = keeps its world direction); `margin`: off the body
 REST_CURL = 1.0             # the rest fingers are relax_hands(REST_CURL) fingers (the hand was fitted in that pose)
@@ -643,7 +643,7 @@ def build(log=print):
     ob.hide_viewport = True                  # deformed only when rendering; poses measure the low copy
     r["model"] = NAME; _reload_pose()
     import mhpose as mp2
-    mp2.reset()
+    mp2.reset(); log("ponytail rest", _pony_rest(r))
     np.save(os.path.join(HERE, "ai_ref", "full_proxy.npy"), X)
     return {"place": c["place"], "transfer": info}
 
@@ -692,15 +692,16 @@ def _spread_twist():
     bpy.context.view_layer.update()
     return out
 
-def on_pose():
-    """Called by mhpose.ground() at the end of every pose: the pose is baked and each limb's twist shared with its twist
-    segment (_spread_twist); the ponytail hangs for the pose. Each chain bone turns from where the head carried it back
-    toward the direction it hangs at rest (PONY["keep"]), its tail kept off the body and the floor."""
-    _bake(); twist = _spread_twist()
-    r = rig(); names = ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
-    if any(n not in r.pose.bones for n in names): return twist
-    for n in names: r.pose.bones[n].matrix_basis = Matrix.Identity(4)   # from where the head carries it (idempotent:
-    bpy.context.view_layer.update()                                       # the film calls it on blended poses too)
+DEBUG_PONY = False
+def _r3(v): return [round(x, 3) for x in v]
+
+def _pony_names(): return ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
+
+def _skull(r):
+    hb = r.pose.bones["head"]; return r.matrix_world @ (hb.head + (hb.tail - hb.head) * 0.4)
+
+def _body_bvh(names):
+    """The posed low copy without the ponytail's own faces (world space)."""
     low = bpy.data.objects[NAME + "Low"]; dg = bpy.context.evaluated_depsgraph_get(); ev = low.evaluated_get(dg)
     me = ev.to_mesh(); Mw = low.matrix_world
     P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", P); P = P.reshape(-1, 3) @ np.array(Mw.to_3x3()).T + np.array(Mw.translation)
@@ -712,18 +713,61 @@ def on_pose():
     me.calc_loop_triangles(); T = np.empty(len(me.loop_triangles) * 3, np.int64); me.loop_triangles.foreach_get("vertices", T)
     T = T.reshape(-1, 3); T = T[(pw[T] < 0.05).all(1)]
     bvh = BVHTree.FromPolygons([tuple(p) for p in P], T.tolist()); ev.to_mesh_clear()
-    Mr = r.matrix_world; Ri = Mr.inverted().to_3x3(); moved = []
+    return bvh
+
+def _clearance(bvh, p):
+    co, nrm, f, dist = bvh.find_nearest(p)
+    if co is None: return 1e9, None, None
+    return (dist if (p - co).dot(nrm) >= 0 else -dist), co, nrm
+
+def _pony_rest(r):
+    """At rest: each chain bone's tail distance from the skull centre and its clearance from the body. on_pose keeps the
+    ponytail at least this far out (with PONY["margin"] for clearance only where it had it at rest: the modelled ponytail
+    lies on the nape, and pushing it a margin off lifted it into a stiff tail)."""
+    names = _pony_names(); bpy.context.view_layer.update(); bvh = _body_bvh(names); C = _skull(r); out = {}
+    for n in names:
+        t = r.matrix_world @ r.pose.bones[n].tail; c, _, _ = _clearance(bvh, t)
+        r.data.bones[n]["r_skull"] = (t - C).length; r.data.bones[n]["clear"] = min(c, PONY["margin"]); out[n] = (round((t - C).length, 3), round(c, 3))
+    return out
+
+def on_pose():
+    """Called by mhpose.ground() at the end of every pose: the pose is baked and each limb's twist shared with its twist
+    segment (_spread_twist); the ponytail hangs for the pose. Each chain bone turns from where the head carried it toward
+    the direction it hangs at rest (PONY["keep"]), its tail no nearer the skull centre, or the body, than at rest
+    (_pony_rest) and above the floor."""
+    _bake(); twist = _spread_twist()
+    r = rig(); names = _pony_names()
+    if any(n not in r.pose.bones for n in names) or "r_skull" not in r.data.bones[names[0]]: return twist
+    for n in names: r.pose.bones[n].matrix_basis = Matrix.Identity(4)   # from where the head carries it (idempotent:
+    bpy.context.view_layer.update()                                       # the film calls it on blended poses too)
+    bvh = _body_bvh(names); Mr = r.matrix_world; Ri = Mr.inverted().to_3x3(); moved = []
+    hb = r.pose.bones["head"]; skull = _skull(r)
+    hx = (Mr.to_3x3() @ (hb.matrix.to_3x3() @ hb.bone.matrix_local.to_3x3().inverted()) @ Vector((1, 0, 0))).normalized()
+    pushes = []
     for n, keep in zip(names, PONY["keep"]):
         pb = r.pose.bones[n]; b = r.data.bones[n]
         head = Mr @ pb.head; L = b.length
-        rigid = (Mr.to_3x3() @ pb.y_axis).normalized(); rest = (Mr.to_3x3() @ b.y_axis).normalized()
-        d = rigid.lerp(rest, keep).normalized(); tail = head + d * L
-        for _ in range(4):                              # off the body (outside, a margin off its surface) and the floor
-            co, nrm, f, dist = bvh.find_nearest(tail)
-            if co is None: break
-            inside = (tail - co).dot(nrm) < 0
-            if not inside and dist >= PONY["margin"]: break
-            tail = co + nrm * PONY["margin"]; tail = head + (tail - head).normalized() * L
+        rigid = (Mr.to_3x3() @ pb.y_axis).normalized(); rest = (Mr.to_3x3() @ b.matrix_local.col[1].xyz).normalized()   # (Bone.y_axis is in the parent's frame)
+        # turn toward the rest direction (a blend of the two vectors breaks down when the head is upside down and
+        # they point opposite ways: downward dog's ponytail swung out sideways); nearly opposite, it swings over the
+        # back of the head
+        ang = rigid.angle(rest); axis = rigid.cross(rest)
+        if axis.length < 0.25: axis = hx
+        axis = axis.normalized(); away = head + rigid * L - skull
+        if ang > math.pi / 2 and axis.cross(rigid).dot(away) < 0:   # the short way runs through the head: upside down,
+            axis = -axis; ang = 2 * math.pi - ang                       # hair falls off the back of the head instead
+        d = Quaternion(axis, keep * ang) @ rigid if ang > 1e-4 else rigid
+        tail = head + d * L; k = 0; rs, cl = b["r_skull"], b["clear"]
+        for k in range(6):                              # no nearer the skull centre, or the body, than at rest
+            v = tail - skull
+            if v.length < rs - 1e-4:
+                tail = skull + v.normalized() * rs; tail = head + (tail - head).normalized() * L; continue
+            c, co, nrm = _clearance(bvh, tail)
+            if co is None or cl <= 0 or c >= cl - 1e-4: break    # (inside the hair at rest: the skull test only)
+            tail = co + nrm * cl; tail = head + (tail - head).normalized() * L
+        pushes.append(k)
+        if DEBUG_PONY: print("PONY", n, "head", _r3(head), "rigid", _r3(rigid), "rest", _r3(rest), "d", _r3(d), "tail", _r3(tail),
+                             "skull", _r3(skull), "rs %.3f" % rs, "k", k)
         if tail.z < PONY["margin"] * 0.5:
             tail.z = PONY["margin"] * 0.5; tail = head + (tail - head).normalized() * L
         d = (tail - head).normalized()
@@ -732,4 +776,4 @@ def on_pose():
         pb.matrix = Matrix.Translation(hp) @ q.to_matrix().to_4x4() @ Matrix.Translation(-hp) @ pb.matrix
         bpy.context.view_layer.update()
         moved.append(round(math.degrees(rigid.angle(d)), 1))
-    return {"twist": twist, "ponytail_deg": moved}
+    return {"twist": twist, "ponytail_deg": moved, "pushes": pushes}
