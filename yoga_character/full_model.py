@@ -264,6 +264,23 @@ def _face_texels(faces, V, lv, uv, w, h):
         yield f, np.clip(G[ok, 0].astype(int), 0, w - 1), np.clip(G[ok, 1].astype(int), 0, h - 1), bb @ X
 
 
+BOUNCE_GREY = 0.8           # bounced light sees the skin this much greyer (luminance kept)
+
+def _bounce_grey(mat):
+    """Light bounced off the skin keeps the skin's colour but greyed (BOUNCE_GREY): in a crease each bounce multiplied
+    the tint again, and the grooves along the bra's straps (in shadow, lit by bounces alone) glowed orange."""
+    nt = mat.node_tree
+    if "BounceGrey" in nt.nodes: return
+    bs = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"); src = bs.inputs["Base Color"].links[0].from_socket
+    bw = nt.nodes.new("ShaderNodeRGBToBW"); nt.links.new(src, bw.inputs[0])
+    lp = nt.nodes.new("ShaderNodeLightPath")
+    f = nt.nodes.new("ShaderNodeMath"); f.operation = "MULTIPLY"; f.inputs[1].default_value = BOUNCE_GREY
+    nt.links.new(lp.outputs["Is Diffuse Ray"], f.inputs[0])
+    mix = nt.nodes.new("ShaderNodeMix"); mix.name = "BounceGrey"; mix.data_type = "RGBA"
+    a, b = [i for i in mix.inputs if i.type == "RGBA"][:2]
+    nt.links.new(f.outputs[0], mix.inputs[0]); nt.links.new(src, a); nt.links.new(bw.outputs[0], b)
+    nt.links.new(next(o for o in mix.outputs if o.type == "RGBA"), bs.inputs["Base Color"])
+
 RACERBACK = dict(strap=0.013, column=0.018, junction=0.40, feather=0.0008, into=0.03)
 # m: the straps' and the centre column's half widths; junction: where the straps meet, as a share of the way from the
 # band's top up to the shoulder patches' tips; feather: the edge's soft width; into: the straps run on this far past
@@ -861,6 +878,7 @@ def build(log=print):
     for m in list(ob.modifiers): ob.modifiers.remove(m)
     ob.parent = r; ob.matrix_parent_inverse = r.matrix_world.inverted()
     full_arms.finish(ob, r, graft, Wv, names, log)           # the model's arms masked, MakeHuman's in their place
+    for o in (ob, bpy.data.objects[full_arms.NAME]): _bounce_grey(o.active_material)
     mod = ob.modifiers.new("Armature", "ARMATURE"); mod.object = r
     mod.use_deform_preserve_volume = False   # dual quaternions ballooned the shoulders into spheres with the arms up
     _make_low(ob)
