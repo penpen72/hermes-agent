@@ -64,7 +64,9 @@ def smile(amount=None, jaw_deg=0.0):
 LIP_SEAL = None          # (oris01 dz, oris05 dz) found once per build by calibrate_lip_seal()
 JAW_CLOSE = 0.0         # degrees the jaw closes so the lips meet (found by calibrate_lip_seal)
 THUMB_IN = 15.0             # relaxed hands: the thumb turned in toward the index finger by this much (deg)
-TREE_FINGERS = 0.25            # tree pose: relax_hands' curl for the palms pressed together overhead
+TREE_FINGERS = -0.5            # tree pose: relax_hands' curl for the palms pressed together overhead (the grafted hand's
+                               # own curl: at 0.25 its fingers bent off the palm's plane, the hands met at the fingertips)
+TREE_TOGETHER = 2.5            # ... and its `together` (1: the rest pose's spread, a fan seen from the side)
 TREE_SOLE = (0.12, 0.28)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
 TREE_POLE = (0.65, -0.25, 0.40)   # ... and the point its knee bends towards (world). (At 0.29 the thigh stood level, the
                             # shin hidden behind it and the foot hanging from the groin like a spike)
@@ -269,6 +271,81 @@ def aim_hand(side, finger_point, palm_dir):
         pf.matrix = pf.matrix @ Matrix.Rotation(t * FOREARM_TWIST_SHARE, 4, "Y")   # its tail (the wrist) stays put: IK unchanged
         bpy.context.view_layer.update()
 
+def flat_hand(side, passes=2):
+    """A hand flat on the floor: turned about the wrist joint until the heel of the palm and the pads under the index
+    and little fingers' knuckles are level (lowest points of the grafted mesh near each). Aimed by its bones alone, the
+    palm stood on its heel with the little finger's side 1-2 cm up."""
+    import numpy as np
+    if "HeroArms" not in bpy.data.objects: return
+    r = rig(); pb = r.pose.bones["wrist." + side]
+    for _ in range(passes):
+        P = _points("HeroArms"); h, t = wpos("wrist." + side), wpos("wrist." + side, "tail")
+        pts = []
+        for c in (h + (t - h) * 0.35, wpos("finger2-1." + side), wpos("finger5-1." + side)):
+            m = np.linalg.norm(P - np.array(c), axis=1) < 0.025
+            if not m.any(): return
+            pts.append(Vector(P[m][np.argmin(P[m, 2])]))
+        n = (pts[1] - pts[0]).cross(pts[2] - pts[0]).normalized()
+        if n.z < 0: n = -n
+        R = n.rotation_difference(Vector((0, 0, 1))).to_matrix()
+        for c in pb.constraints:                  # the hand is aimed (aim_hand): its targets turn about the wrist
+            if getattr(c, "target", None) is not None: c.target.location = h + R @ (c.target.location - h)
+        bpy.context.view_layer.update()
+
+def _arm_side(P, side):
+    """The points of the grafted arms' posed mesh P (vertex order, viewport: no subdivision) on one side's arm, by the
+    rest mesh's x (hands pressed together, either hand's surface lies within reach of the other's bones)."""
+    import numpy as np
+    me = bpy.data.objects["HeroArms"].data; X = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", X)
+    return P[(X[0::3] > 0) == (side == "L")] if len(X) // 3 == len(P) else P
+
+def _finger_points(P, side, fingers=range(2, 6), rad=0.012):
+    """The points of P (n, 3) within `rad` of the given fingers' bones (index to little finger by default)."""
+    import numpy as np
+    near = np.zeros(len(P), bool)
+    for f in fingers:
+        for j in (1, 2, 3):
+            n = "finger%d-%d.%s" % (f, j, side); a, b = np.array(wpos(n)), np.array(wpos(n, "tail")); d = b - a
+            u = np.clip(((P - a) @ d) / max(d @ d, 1e-12), 0, 1)
+            near |= np.linalg.norm(P - (a + u[:, None] * d), axis=1) < rad
+    return P[near]
+
+def press_palms(passes=5):
+    """Prayer hands: each hand turned about its wrist until its fingers' plane (index to little finger, the grafted
+    mesh's least spread) faces the other hand, and moved sideways until those fingers meet at the midline; the thumbs
+    turned out to meet there too. Aimed by their bones alone, tree's hands met at a 17 degree slant with fingertips and
+    thumbs 3 cm into the other hand."""
+    import numpy as np
+    if "HeroArms" not in bpy.data.objects: return
+    r = rig()
+    def targets(s_, bones):
+        return [t for b in bones for con in r.pose.bones[b].constraints
+                for t in (getattr(con, "target", None), getattr(con, "pole_target", None)) if t is not None]
+    inner = lambda Q, sg: Q[:, 0].min() if sg > 0 else Q[:, 0].max()
+    for _ in range(passes):
+        P = _points("HeroArms")
+        for s_, sg in (("L", 1), ("R", -1)):                # turn: the fingers' plane square to x (rolled and leaning
+                                                            # in, they crossed)
+            Q = _finger_points(_arm_side(P, s_), s_); _, _, Vt = np.linalg.svd(Q - Q.mean(0), full_matrices=False)
+            n = Vector(Vt[2]); n = n if n.x * sg < 0 else -n; h = wpos("wrist." + s_)
+            R = n.rotation_difference(Vector((-sg, 0, 0))).to_matrix()
+            for t in targets(s_, ("wrist." + s_,)): t.location = h + R @ (t.location - h)
+        bpy.context.view_layer.update(); P = _points("HeroArms")
+        for s_, sg in (("L", 1), ("R", -1)):                # move: the fingers to the midline (aim and IK targets)
+            d = Vector((sg * 0.001 - inner(_finger_points(_arm_side(P, s_), s_), sg), 0, 0))
+            for t in targets(s_, ("wrist." + s_, LIMB["arm." + s_][0])): t.location += d
+        bpy.context.view_layer.update()
+    for _ in range(4):                                      # the thumbs side by side (they crossed 3 cm into the other
+        P = _points("HeroArms")                             # hand): each turned out at its base
+        for s_, sg in (("L", 1), ("R", -1)):
+            d = sg * 0.001 - inner(_finger_points(_arm_side(P, s_), s_, fingers=(1,), rad=0.011), sg)
+            if sg * d <= 0: continue
+            pb = r.pose.bones["finger1-1." + s_]; h = wpos("finger1-1." + s_); tip = wpos("finger1-3." + s_, "tail")
+            want = h + (tip + Vector((d, 0, 0)) - h).normalized() * (tip - h).length
+            M = (tip - h).rotation_difference(want - h).to_matrix().to_4x4(); hl = pb.head.copy()
+            pb.matrix = Matrix.Translation(hl) @ M @ Matrix.Translation(-hl) @ pb.matrix   # (rig rotation-free)
+        bpy.context.view_layer.update()
+
 def level_thumb(side):
     """A hand flat on the floor: the thumb, which in the rest pose points down from the palm (6 cm below the knuckles
     with the palm down: the hand stood on its tip), turned at its base to end level with the middle fingertip."""
@@ -316,9 +393,11 @@ def curl_finger(n, deg):
     pb = rig().pose.bones.get(n)
     if pb is not None: pb.rotation_euler.x = _CURL_SIGN.get(n, 1.0) * math.radians(deg - (_flex(n) or 0.0))
 
-def relax_hands(curl=1.0, thumb=0.5):
+def relax_hands(curl=1.0, thumb=0.5, together=None):
     """Natural relaxed fingers: each finger joint flexes toward the palm (sign found per bone once), `curl` times the
-    nominal angles (the thumb: `thumb` times)."""
+    nominal angles (the thumb: `thumb` times); fingers drawn together and the thumb in as at `together` (default: as
+    at `curl`, at most 1; straightened past 0 the fingers fan out further than at rest, past 1 they close further)."""
+    if together is None: together = min(1.0, curl)
     r = rig(); c0, t0 = _rest_curl()
     for side in ("L", "R"):
         for f in range(1, 6):
@@ -353,7 +432,7 @@ def relax_hands(curl=1.0, thumb=0.5):
                     pb.rotation_euler.z = math.radians(a); bpy.context.view_layer.update()
                     return (tip.tail - mid.tail).length
                 _CURL_SIGN[key] = 1.0 if gap(8) < gap(-8) else -1.0
-            pb.rotation_euler.z = _CURL_SIGN[key] * math.radians(deg) * (min(1.0, curl) - min(1.0, c0))
+            pb.rotation_euler.z = _CURL_SIGN[key] * math.radians(deg) * (together - min(1.0, c0))
     # the thumb in by the index finger: in the rest pose it stands well off it, and the hanging hand read as a claw
     for side in ("L", "R"):
         pb = r.pose.bones.get("finger1-1." + side); tip = r.pose.bones.get("finger1-3." + side)
@@ -366,7 +445,7 @@ def relax_hands(curl=1.0, thumb=0.5):
                 bpy.context.view_layer.update(); d = (tip.tail - idx.head).length
                 setattr(pb.rotation_euler, ax, old); return d
             _CURL_SIGN[key] = min(((ax, sg) for ax in "yz" for sg in (1.0, -1.0)), key=lambda t: gap(t[0], 10 * t[1]))
-        ax, sg = _CURL_SIGN[key]; setattr(pb.rotation_euler, ax, sg * math.radians(THUMB_IN) * (min(1.0, curl) - min(1.0, c0)))
+        ax, sg = _CURL_SIGN[key]; setattr(pb.rotation_euler, ax, sg * math.radians(THUMB_IN) * (together - min(1.0, c0)))
     bpy.context.view_layer.update()
 
 def _points(name):
@@ -432,8 +511,10 @@ def tree():
     lift_shoulder("L", (0.022, -0.03, top)); lift_shoulder("R", (-0.022, -0.03, top))
     ik("arm.L", (0.022, -0.03, top), (0.55, 0.05, shL.z + 0.25))
     ik("arm.R", (-0.022, -0.03, top), (-0.55, 0.05, shR.z + 0.25))
-    aim_hand("L", (0.012, -0.03, top + 0.2), (-1, 0, 0)); aim_hand("R", (-0.012, -0.03, top + 0.2), (1, 0, 0))   # palms together
-    relax_hands(TREE_FINGERS, TREE_FINGERS)         # the rest pose's curl read as fists pressed together overhead
+    aim_hand("L", (0.022, -0.03, top + 0.2), (-1, 0, 0)); aim_hand("R", (-0.022, -0.03, top + 0.2), (1, 0, 0))   # palms together
+    relax_hands(TREE_FINGERS, TREE_FINGERS, TREE_TOGETHER)   # straight, side by side (the rest pose's curl read as
+                                                                 # fists, its spread as a fan)
+    press_palms()
     ground()
 
 def warrior2():
@@ -456,12 +537,14 @@ def warrior2():
 
 def downdog():
     best = None
-    for tilt in range(34, 62, 2):
+    def gap(tilt):
         reset(); _downdog(tilt)
         P = _points(skin())
         hand = float(P[P[:, 1] < -0.45, 2].min()); foot = float(P[P[:, 1] > 0.15, 2].min())
-        if best is None or abs(hand - foot) < best[0]: best = (abs(hand - foot), tilt)
-    reset(); _downdog(best[1]); ground()
+        return abs(hand - foot), tilt
+    for tilt in range(34, 62, 2): best = min(best or (1e9, 0), gap(tilt))
+    for d in (-1.5, -1.0, -0.5, 0.5, 1.0, 1.5): best = min(best, gap(best[1] + d))   # 2 degrees left the hands ~7 mm
+    reset(); _downdog(best[1]); ground()                                            # off the floor
     return best
 
 def _downdog(tilt):
@@ -482,7 +565,7 @@ def _downdog(tilt):
     lift = DOWNDOG["hand_lift"]                # palms flat on the floor, fingers forward (pointing down, the hands stood
     aim_hand("L", hL + Vector((0.03, -0.15, lift)), (0, 0, -1)); aim_hand("R", hR + Vector((-0.03, -0.15, lift)), (0, 0, -1))   # on their fingertips)
     relax_hands(DOWNDOG["fingers"], DOWNDOG["fingers"])   # and the rest pose's curled fingers straightened and spread
-    for s_ in ("L", "R"): level_thumb(s_)
+    for s_ in ("L", "R"): flat_hand(s_); level_thumb(s_)
     leg_dir = Vector((0, 0.40, -0.92)).normalized()
     fL = hipL + leg_dir * 0.86; fR = hipR + leg_dir * 0.86
     ik("leg.L", fL, (hipL.x, hipL.y - 0.6, hipL.z - 0.3)); ik("leg.R", fR, (hipR.x, hipR.y - 0.6, hipR.z - 0.3))
@@ -507,9 +590,9 @@ def _lower_spine(spine, share):
     b = rig().data.bones["spine05"]; rest = (rig().matrix_world.to_3x3() @ b.matrix_local.col[1].xyz).normalized()
     return tuple(Quaternion().slerp(_torso_turn(spine), share + (1 - share) / 2) @ rest)
 
-DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=0.1, pelvis=0.6)
+DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.02, heel_lift=0.0, fingers=-0.6, pelvis=0.6)
 # neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
-# 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (0: straight);
+# 15 cm ahead (m: 0 sloped the palm 15 degrees down, 0.05 stood it on its heel with the knuckles 12 mm up); heel_lift: degrees; fingers: relax_hands' curl (0: straight);
 # pelvis: _pelvis_tilt's share (1.0: the whole fold at the hips, ~110 degrees, folded the buttocks over; 0.6 bends the
 # waist and the hips ~55 degrees each)
 
@@ -577,11 +660,15 @@ def triangle():
                                     for n in ("upperleg01.", "upperleg02.", "lowerleg01.", "lowerleg02.")) for s_ in "LR"}
     hL = wpos("upperleg01.L"); hR = wpos("upperleg01.R")
     aL = Vector((*_W2_ANKLES["L"], 0.075)); aR = Vector((*_W2_ANKLES["R"], 0.075))
-    dxL, dxR = aL.x - hL.x, aR.x - hR.x; eL, eR = (aL.y - hL.y) ** 2, (aR.y - hR.y) ** 2
-    sx = (dxL ** 2 - dxR ** 2 + eL - eR - reach["L"] ** 2 + reach["R"] ** 2) / (2 * (dxL - dxR))   # both legs reach
-    hz = aL.z + math.sqrt(max(reach["L"] ** 2 - (dxL - sx) ** 2 - eL, 0.0))
+    def lift(sx, s_, h, a):                       # the pelvis's rise (z) at which leg s_ just reaches its ankle
+        return a.z - h.z + math.sqrt(max(reach[s_] ** 2 - (a.x - h.x - sx) ** 2 - (a.y - h.y) ** 2, 0.0))
+    lo, hi = aL.x - hL.x - reach["L"] * 0.999, aR.x - hR.x + reach["R"] * 0.999   # both legs reach: the pelvis's shift
+    for _ in range(60):                           # (x) at which they need the same rise (the tilted pelvis holds the
+        sx = (lo + hi) / 2                        # back hip higher: one rise for both left the back foot 5 cm up)
+        if lift(sx, "L", hL, aL) < lift(sx, "R", hR, aR): lo = sx    # (shifting toward the front foot raises the
+        else: hi = sx                                                 # front leg's rise, lowers the back's)
     pr = rig().pose.bones["root"]
-    pr.matrix = Matrix.Translation((sx, 0, hz - hL.z)) @ pr.matrix; bpy.context.view_layer.update()
+    pr.matrix = Matrix.Translation((sx, 0, lift(sx, "L", hL, aL))) @ pr.matrix; bpy.context.view_layer.update()
     ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
     ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", TRIANGLE["back_foot"])
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
@@ -647,10 +734,12 @@ def stand():
         wr = Vector((sg * STAND["hand_x"], sh.y - 0.015, hp.z - STAND["hand_drop"]))
         ik("arm." + s_, wr, (sh.x + sg * 0.15, sh.y + 0.3, (sh.z + wr.z) / 2))
         aim_hand(s_, wr + Vector((sg * 0.02, -0.03, -0.2)), (-sg, 0.3, 0))        # palms toward the thighs, a little back
-    relax_hands(1.0)
+    relax_hands(*STAND["fingers"])
     ground()
 
-STAND = dict(foot_x=0.100, toe_out=0.20, hand_x=0.215, hand_drop=0.045, shoulder_drop=5.0)
+STAND = dict(foot_x=0.100, toe_out=0.20, hand_x=0.215, hand_drop=0.045, shoulder_drop=5.0, fingers=(0.9, 0.0, 2.0))
+# fingers: relax_hands' (curl, thumb, together); the thumb at 0.5 hooked under the index finger like a claw, the fingers
+# at the rest pose's spread fanned
 
 POSES = {"stand": stand, "tadasana": tadasana, "mountain": mountain, "tree": tree, "warrior2": warrior2, "downdog": downdog, "triangle": triangle}
 
