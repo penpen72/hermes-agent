@@ -296,6 +296,14 @@ def flat_foot(side, heading=None, toe_up_deg=0.0):
 
 _CURL_SIGN = {}
 
+FINGER_BASE = ((1, 12.0), (2, 18.0), (3, 14.0))   # relax_hands(1): each joint's flexion (deg), x(1 + 0.12 (finger - 2))
+
+def nominal_flex(curl, thumb):
+    """Each finger joint's flexion (deg) under relax_hands(curl, thumb), by bone; the thumb's first joint is left out (it
+    also turns about other axes)."""
+    return {"finger%d-%d.%s" % (f, j, s): base * (1.0 + 0.12 * (f - 2)) * (thumb if f == 1 else curl)
+            for s in ("L", "R") for f in range(1, 6) for j, base in FINGER_BASE if (f, j) != (1, 1)}
+
 def _flex(n):
     """The rest pose's own flexion of finger joint `n` (deg), or None (the assembled body's fingers rest straight)."""
     if skin() == "Body": return None
@@ -314,7 +322,7 @@ def relax_hands(curl=1.0, thumb=0.5):
     r = rig(); c0, t0 = _rest_curl()
     for side in ("L", "R"):
         for f in range(1, 6):
-            for j, base in ((1, 12), (2, 18), (3, 14)):
+            for j, base in FINGER_BASE:
                 n = "finger%d-%d.%s" % (f, j, side)
                 if n not in r.pose.bones: continue
                 pb = r.pose.bones[n]; pb.rotation_mode = "XYZ"
@@ -366,6 +374,8 @@ def _points(name):
     dg = bpy.context.evaluated_depsgraph_get(); ob = bpy.data.objects[name].evaluated_get(dg); me = ob.to_mesh()
     P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", P); P = P.reshape(-1, 3)
     M = ob.matrix_world; P = P @ np.array(M.to_3x3()).T + np.array(M.translation); ob.to_mesh_clear()
+    if name == "HeroLow" and "HeroHands" in bpy.data.objects:     # the low copy's hands are masked: the grafted ones
+        P = np.r_[P, _points("HeroHands")]
     return P
 
 def ground():

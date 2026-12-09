@@ -13,7 +13,8 @@ build():
 3. The rig is posed like the model (`_pose_like`: arms down, palms in, feet turned out, fingers relaxed), and every bone's
    posed frame is moved onto the model (`_new_frames`): chain bones re-aimed between the joints, hand/foot/head bones by
    their similarity, the torso by an affine map (hips and shoulders), neck/clavicles/pelvis blended between them.
-   The finger bones are then refitted to the model's fingers (`_refit_fingers`).
+   The hands are MakeHuman's (full_hands.py): the model's four fingers are one fused block that no finger bones can
+   bend; our hand, posed like the model and sized to its wrist, replaces it from the wrist on, with its own bones.
 4. Weights (`_transfer`): our body in that pose, corrected by the same per-bone maps, lies on the model (a proxy); every
    model vertex takes the MakeHuman weights of the nearest proxy point whose normal agrees (so the inside of the arm does
    not take the torso's). Hair (brown texels above the shoulders, or anything well off the body there) follows the head;
@@ -23,7 +24,8 @@ build():
    The old rest is kept (ai_ref/full_fit.json and the text block `old_rest.json`); restore_old_rest() brings it back.
 
 mhpose's poses work unchanged on the new rest (IK targets and world directions); relax_hands() curls finger joints to
-absolute angles, taking off each joint's rest flexion (`_rest_flex`, the rig's "rest_flex").
+absolute angles, taking off each joint's rest flexion (the rig's "rest_flex": the hands rest in relax_hands(REST_CURL),
+mhpose.nominal_flex).
 """
 import bpy, bmesh, json, math, os
 import numpy as np
@@ -111,8 +113,9 @@ def restore_old_rest():
     for n in ("Body", "Leggings", "HairTie", "Ponytail"):
         o = bpy.data.objects.get(n)
         if o is not None: o.hide_viewport = False
-    h = bpy.data.objects.get(NAME)
-    if h is not None: h.hide_render = h.hide_viewport = True
+    for n in (NAME, NAME + "Hands"):
+        h = bpy.data.objects.get(n)
+        if h is not None: h.hide_render = h.hide_viewport = True
     r["model"] = "assembled"; _reload_pose()
     return True
 
@@ -199,7 +202,7 @@ def import_model():
 
 def _old_parts():
     return [o.name for o in bpy.data.objects if o.type in ("MESH", "CURVES") and not o.hide_render
-            and o.name not in (NAME, "Ground")]
+            and not o.name.startswith(NAME) and o.name != "Ground"]
 
 def _measure_ours(c, parts):
     """Our character in the relaxed stand: MediaPipe points and the joints' bones (for the landmark-to-bone offsets)."""
@@ -553,97 +556,10 @@ def _ponytail(U, hw, C, neck_z):
     return pf, Q, idx, sv, L
 
 # ------------------------------------------------------------------ 4b. fingers
-FINGER_INSET = 0.005        # m: a finger chain ends this far inside the fingertip
 HAND_POW = 12               # hand weights ~ (nearest bone distance / bone distance) ** HAND_POW
-
-def _hand_chain(f, s):
-    names = ["finger1-1", "finger1-2", "finger1-3"] if f == 1 else \
-        ["metacarpal%d" % (f - 1), "finger%d-1" % f, "finger%d-2" % f, "finger%d-3" % f]
-    return [n + "." + s for n in names]
 
 def _seg_dist(X, a, b):
     d = b - a; u = np.clip(((X - a) @ d) / max(d @ d, 1e-12), 0, 1); return np.linalg.norm(X - (a + u[:, None] * d), axis=1)
-
-def _line_hits(T, o, u):
-    """Signed distances along the line o + t*u at which it crosses the triangles T (n, 3, 3)."""
-    T0, E1, E2 = T[:, 0], T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
-    h = np.cross(u, E2); a = (E1 * h).sum(1); ok = np.abs(a) > 1e-12; f = np.where(ok, 1 / np.where(ok, a, 1), 0)
-    s = o - T0; uu = f * (s * h).sum(1); q = np.cross(s, E1); vv = f * (q @ u); t = f * (E2 * q).sum(1)
-    return np.sort(t[ok & (uu >= 0) & (vv >= 0) & (uu + vv <= 1)])
-
-def _centre_on(o, u, T, maxw):
-    """o moved along u to the middle of the stretch of solid it is in (or nearest, within 12 mm); None: no such."""
-    t = _line_hits(T, o, u); best = None
-    for a, b in zip(t[:-1], t[1:]):
-        if not 0.004 < b - a < maxw: continue
-        gap = 0.0 if a <= 0 <= b else min(abs(a), abs(b))
-        if best is None or gap < best[0]: best = (gap, a, b)
-    if best is None or best[0] > 0.012: return None
-    return o + u * (best[1] + best[2]) / 2, (best[1], best[2])
-
-def _hand_surface(U, tri, w, fa):
-    """The hand's own vertices (mask over U): reached over the surface from the forearm, so not the thigh it rests by."""
-    import heapq
-    near = (np.linalg.norm(U - w, axis=1) < 0.25) & ((U - w) @ fa > -0.03)
-    t = tri[near[tri].all(1)]; e = np.unique(np.sort(np.r_[t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]], 1), axis=0)
-    L = np.linalg.norm(U[e[:, 0]] - U[e[:, 1]], axis=1); A = {}
-    for (a, b), l in zip(e.tolist(), L.tolist()): A.setdefault(a, []).append((b, l)); A.setdefault(b, []).append((a, l))
-    ax = (U - w) @ fa; rad = np.linalg.norm((U - w) - ax[:, None] * fa, axis=1)
-    seeds = np.nonzero(near & (ax < -0.025) & (rad < 0.045))[0]
-    seen = np.zeros(len(U), bool); h = [(0.0, int(v)) for v in seeds]; heapq.heapify(h)
-    while h:
-        d, v = heapq.heappop(h)
-        if seen[v]: continue
-        seen[v] = True
-        for u_, l in A.get(v, ()):
-            if not seen[u_]: heapq.heappush(h, (d + l, u_))
-    return seen
-
-def _refit_fingers(new, ob, log=print):
-    """Finger bones onto the model's fingers. The hand's similarity fit (`_icp`) left them 2-3 cm short of the
-    fingertips and on the skin's surface: straightened, the mesh fingers bent at the wrong places (claws on the floor in
-    downward dog). Per finger of the left hand: the chain turned and stretched about its root until it ends inside the
-    fingertip (found along its last bone), then each joint centred between back and palm (and between the finger's sides
-    where that stretch of solid is a finger's width). The model is mirror-symmetric (left hand mirrored onto the right:
-    0.8 mm median gap): the right hand takes the left's joints mirrored."""
-    me = ob.data; V = _co(me); first, inv = _weld(V); U = V[first]
-    tri = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", tri); tri = inv[tri.reshape(-1, 3)]
-    w = np.array(new["wrist.L"][0]); fa = np.array(new["lowerarm02.L"][1] - new["lowerarm02.L"][0]); fa /= np.linalg.norm(fa)
-    hand = _hand_surface(U, tri, w, fa); Uh = U[hand]; T = U[tri[hand[tri].all(1)]]
-    out = {}
-    for f in range(1, 6):
-        ch = _hand_chain(f, "L"); P0 = np.array([np.array(new[ch[0]][0])] + [np.array(new[n][1]) for n in ch]); P = P0.copy()
-        d = P[-1] - P[-2]; d /= np.linalg.norm(d); q = Uh - P[-2]; ax = q @ d
-        lat = np.linalg.norm(q - ax[:, None] * d, axis=1); m = (ax > 0) & (ax < 0.045) & (lat < 0.008)
-        if m.any():                                                 # 1. stretched to the fingertip
-            want = Uh[m][np.argmax(ax[m])] - d * FINGER_INSET; a, b = P[-1] - P[0], want - P[0]
-            R = Vector(a).rotation_difference(Vector(b)).to_matrix()
-            P = P[0] + (np.linalg.norm(b) / np.linalg.norm(a)) * (P - P[0]) @ np.array(R).T
-        S = P.copy(); seg = np.diff(P, axis=0); n = sum(np.cross(seg[k], seg[k + 1]) for k in range(len(seg) - 1))
-        n /= np.linalg.norm(n)                                      # the curl plane's normal: the flexion axis
-        for k in range(1, len(P)):                                  # 2. centred
-            d = P[min(k + 1, len(P) - 1)] - P[k - 1]; d /= np.linalg.norm(d); u = np.cross(n, d); u /= np.linalg.norm(u)
-            c = _centre_on(P[k], u, T, 0.035)
-            if c is None: continue
-            P[k] = c[0]; c2 = _centre_on(P[k], n, T, 0.024)
-            if c2 is not None and abs(sum(c2[1])) / 2 < 0.004: P[k] = c2[0]
-        L0 = np.linalg.norm(np.diff(S, axis=0), axis=1)
-        for _ in range(len(P)):                                     # a joint that left its finger goes back
-            l = np.linalg.norm(np.diff(P, axis=0), axis=1); bad = np.abs(l / L0 - 1)
-            if bad.max() <= 0.3: break
-            j = max(1, min(int(np.argmax(bad)) + 1, len(P) - 1)); P[j] = S[j]
-        out[f] = P
-        log("finger %d" % f, "mm moved", np.round(1000 * np.linalg.norm(P - P0, axis=1)).astype(int).tolist(),
-            "lengths", np.round(1000 * np.linalg.norm(np.diff(P, axis=0), axis=1)).astype(int).tolist())
-    for s, sg in SIDES:
-        for f, P in out.items():
-            ch = _hand_chain(f, s); Q = P * np.array([sg, 1, 1])
-            Q[0] = np.array(new[ch[0]][0])
-            for k, b in enumerate(ch):
-                h, t, z = new[b]; R = (t - h).rotation_difference(Vector(Q[k + 1] - Q[k]))
-                new[b] = (Vector(Q[k]), Vector(Q[k + 1]), R @ z)
-    return {s: [(b, np.array(new[b][0]), np.array(new[b][1])) for b in
-                ["wrist." + s] + [n for f in range(1, 6) for n in _hand_chain(f, s)]] for s, _ in SIDES}
 
 def _hand_weights(U, Wm, col, hands):
     """The hand's share of each vertex (from the proxy) split over the hand's bones by distance to each bone: the nearest
@@ -760,19 +676,11 @@ def _make_low(ob):
     me = bpy.data.meshes.new_from_object(low.evaluated_get(bpy.context.evaluated_depsgraph_get()))
     old_me = low.data; low.data = me; me.name = NAME + "Low"; bpy.data.meshes.remove(old_me)
     low.modifiers.remove(dec)
+    import full_hands
+    full_hands.mask(low)
     mod = low.modifiers.new("Armature", "ARMATURE"); mod.object = ob.modifiers["Armature"].object
     low.hide_render = True
     return low
-
-def _rest_flex(r):
-    """Each finger joint's flexion in the rest pose (deg; the angle from its parent's line about its own flexion axis,
-    x). relax_hands() curls to absolute angles by subtracting it (the model's fingers rest curled ~30 degrees a joint)."""
-    out = {}
-    for b in r.data.bones:
-        if not b.name.startswith("finger") or b.name.startswith("finger1-1") or b.parent is None: continue
-        M = b.matrix_local.to_3x3(); p = M.inverted() @ b.parent.matrix_local.col[1].xyz
-        out[b.name] = math.degrees(math.atan2(abs(p.z), p.y))
-    return out
 
 def _write_groups(ob, Wv, names):
     ob.vertex_groups.clear()
@@ -825,8 +733,10 @@ def build(log=print):
     Hn = np.array([abs(T["hipL"].x - T["hipR"].x) / 2, (T["hipL"].y + T["hipR"].y) / 2, (T["hipL"].z + T["hipR"].z) / 2])
     Sn = np.array([abs(T["shL"].x - T["shR"].x) / 2, (T["shL"].y + T["shR"].y) / 2, (T["shL"].z + T["shR"].z) / 2])
     new, fmap = _new_frames(r, F, T, Th, Tf, Thd, Hn, Sn)
-    hands = _refit_fingers(new, ob, log)
     X = _proxy(Xp, W, order, fmap)
+    import importlib, full_hands
+    importlib.reload(full_hands)
+    graft = full_hands.prepare(ob, r, new, X, W, order, tris, log); hands = graft["hands"]
     head_bones = _group(r, "head")
     hh, ht = new["head"][0], new["head"][1]
     ctx = {"neck_z": Sn[2], "neck_y": hh.y, "waist_z": float(Hn[2] + 0.18), "chin_z": float((Mmp[9][2] + Mmp[10][2]) / 2 - 0.045),
@@ -854,6 +764,7 @@ def build(log=print):
     _write_groups(ob, Wv, names)
     for m in list(ob.modifiers): ob.modifiers.remove(m)
     ob.parent = r; ob.matrix_parent_inverse = r.matrix_world.inverted()
+    full_hands.finish(ob, r, graft, Wv, names, log)          # the model's hands masked, MakeHuman's on their place
     mod = ob.modifiers.new("Armature", "ARMATURE"); mod.object = r
     mod.use_deform_preserve_volume = False   # dual quaternions ballooned the shoulders into spheres with the arms up
     _make_low(ob)
@@ -861,7 +772,7 @@ def build(log=print):
         o = bpy.data.objects.get(n)
         if o is not None: o.hide_render = True; o.hide_viewport = True
     ob.hide_viewport = True                  # deformed only when rendering; poses measure the low copy
-    r["model"] = NAME; r["rest_flex"] = _rest_flex(r); _reload_pose()
+    r["model"] = NAME; r["rest_flex"] = mhpose.nominal_flex(REST_CURL, 0.5 * REST_CURL); _reload_pose()
     import mhpose as mp2
     mp2.reset(); log("ponytail rest", _pony_rest(r))
     np.save(os.path.join(HERE, "ai_ref", "full_proxy.npy"), X)
@@ -927,7 +838,7 @@ def _body_bvh(names):
     P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", P); P = P.reshape(-1, 3) @ np.array(Mw.to_3x3()).T + np.array(Mw.translation)
     gid = {low.vertex_groups[n].index for n in names if n in low.vertex_groups}
     pw = np.zeros(len(me.vertices))
-    for v in low.data.vertices:
+    for v in me.vertices:                    # the evaluated mesh: the hands' mask drops vertices
         for g in v.groups:
             if g.group in gid: pw[v.index] += g.weight
     me.calc_loop_triangles(); T = np.empty(len(me.loop_triangles) * 3, np.int64); me.loop_triangles.foreach_get("vertices", T)
