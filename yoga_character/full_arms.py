@@ -9,13 +9,16 @@ fingers, and are rigged for this skeleton, so they replace the model's:
 - the cut: the model's skin reachable from its forearm without crossing the bra (its texture's rose: straps, cups,
   side panels, racerback, band): the arm, the hand, the shoulder outside the strap, the shoulder blade outside the
   racerback. Every edge of it is a bra edge. Each side is cut on its own texture. It is masked (vertex group
-  `ArmCut`, a Mask modifier on the model and its low copy) except along its border (`armzone`: CUT["ring"] edges
-  either side), where the model's skin texels turn transparent wherever the graft lies behind them (`armring`), so
-  the bra ends on the texture's curve, not on a row of triangles, and near the border wherever the graft does not
-  cover it (the bra's edges stand off our shoulder; cut there, they opened holes into the body).
+  `ArmCut`, a Mask modifier on the model and its low copy) except along its border (CUT["ring"] edges either side:
+  the bra ends on the texture's curve, its skin beyond it meets ours) and near the border wherever the graft does
+  not cover it (the bra's edges stand off our shoulder; cut there, they opened holes into the body). Across the cut
+  the model's weights fade from the bra's to its own (BLEND), so what it keeps of the cut moves with the bra.
+  (Its skin along the border was transparent where the graft lay behind it at rest: in places the graft was not
+  behind it, and in the poses it moved away; through it the model's inside showed as brown patches by the straps.)
 - the graft (object HeroArms): our body as posed like the model (the proxy) wherever its nearest model point is in
-  the cut or kept near it, or it is our arm. Under the kept model it lies GRAFT["depth"] beneath the skin and takes
-  the model's weights; elsewhere it keeps MakeHuman's weights and is drawn onto the model's arm (the silhouette stays
+  the cut or kept near it, or it is our arm. Under the kept model it lies GRAFT["depth"] beneath the skin (no deeper
+  than `tuck` along it) and takes the model's weights, fading to MakeHuman's along the graft away from the border;
+  elsewhere it is drawn onto the model's arm (the silhouette stays
   the model's), except in the armpit (ARMPIT) away from the border, whose own folds are what opens when the arm is
   raised. The hand is scaled about the wrist to the model's wrist size (SIZE_AT) and its bones move with it. The
   right graft is the left one mirrored: the model is mirror-symmetric, the two hands' ICP fits differed by 10%.
@@ -35,19 +38,23 @@ CUT = dict(soft=10, level=0.4, armish=0.05, ring=1)
 # over the shoulder into the neck and the hair); the cut runs through vertices with `armish` arm weight, or above the
 # band, never the head's or neck's; `ring`: edges of it the model keeps along its border
 GRAFT = dict(over=0.025, near=0.04, depth=0.0006, conform=0.02, agree=0.5, smooth=6, snap=0.02, seal=0.03,
-             behind=0.01, ahead=0.002, check=4, under=0.003, hide=0.01)
+             behind=0.01, check=4, under=0.003, hide=0.01, hold=0.015, fade=0.06, tuck=0.015,
+             rim=0.012, rim_depth=0.0015)
 # m: our body joins the graft where the model is kept within `over` of the cut, and nowhere farther than `near` from
 # the model; under the kept model it lies `depth` below its skin; elsewhere it is drawn onto the model where that is
 # within `conform` and the normals agree (`agree`, cosine), that pull smoothed `smooth` passes over the graft. Within
 # `snap` of the model's kept ring (facing the same way) it always lies under it, with its weights: what the ring's
 # transparent skin shows (left to our armpit's shape or arm weights, the ring showed the body's inside); within `seal`
 # of it, it is drawn onto the model fully, the armpit and the hand's freedom aside, up to `seal` away (gaps of 6-8 mm
-# between the ring and our shoulder and armpit opened slits onto the model's inside). The ring's skin turns
-# transparent only where the graft lies at most `behind` beneath it (or `ahead` before it); elsewhere it stays.
-# Within `check` edges of the model's border, the cut stays the model's where the graft is not at most `under` beneath
-# it or `hide` over it (the bra's edges stand off our shoulder: the cut there opened holes into the body)
+# between the ring and our shoulder and armpit opened slits onto the model's inside); within `rim` of it, onto the cut
+# fully, `rim_depth` beneath it (on the cut at `depth`, part-drawn, it scalloped through the ring's skin). Within `check` edges of the model's border, the cut stays the model's where the graft is not at most `under` beneath
+# it or `hide` over it (the bra's edges stand off our shoulder: the cut there opened holes into the body). The graft
+# takes the model's weights (interpolated on its nearest face) up to `hold` along its surface from where it lies under
+# or inside the kept model or within 1 cm of the ring, fading to ours by `fade`: on our weights the graft's border left
+# the bra's edges in the poses (downward dog's shoulders slid over the bra). Under or inside the kept model it goes
+# farther than `tuck` from its edge (it came through the bra's sides in the poses).
+BLEND = 0.03     # m into the cut over which its weights fade from the bra's to its own
 BACK_GLOW, BACK_HOPS = 0.35, 20   # the model's back within BACK_HOPS edges of the cut: its texture glowing this much
-SKIN_RED = 0.17    # linear red above which a texel counts as lit skin (full_model._labels: 0.45 in sRGB)
 ARMPIT = ((-0.035, 0.0, -0.10), (0.05, 0.08, 0.09))   # m, from the shoulder joint (x inward): our armpit keeps its shape
 SIZE_AT = (-0.012, -0.004, 0.004)   # m along the forearm from the wrist joint: sections whose sizes set the hand's scale
 HAND_PARTS = ("wrist", "finger", "metacarpal")
@@ -77,6 +84,18 @@ def _edges(tri):
 def _csr(n, E):
     a = np.r_[E[:, 0], E[:, 1]]; b = np.r_[E[:, 1], E[:, 0]]; o = np.argsort(a, kind="stable")
     return np.r_[0, np.cumsum(np.bincount(a, minlength=n))], b[o]
+
+def _geo(P, E, seeds):
+    """Shortest path lengths over the edges E between points P from the `seeds` mask."""
+    import heapq
+    ptr, idx = _csr(len(P), E); d = np.full(len(P), np.inf); d[seeds] = 0.0
+    h = [(0.0, int(i)) for i in np.nonzero(seeds)[0]]; heapq.heapify(h)
+    while h:
+        di, i = heapq.heappop(h)
+        if di > d[i]: continue
+        nb = idx[ptr[i]:ptr[i + 1]]; nd = di + np.linalg.norm(P[nb] - P[i], axis=1)
+        for j, x in zip(nb[nd < d[nb]], nd[nd < d[nb]]): d[j] = x; heapq.heappush(h, (float(x), int(j)))
+    return d
 
 def _grow(adj, start, allowed, hops=None):
     """Vertices reachable from `start` (mask) through `allowed` ones, within `hops` steps if given."""
@@ -181,38 +200,23 @@ def _cut(U, adj, E, bra_v, Wu, names, band, log):
     return out
 
 
-def _alpha(mat):
-    """The model's material along its cut (`armzone`): its skin texels (red over green over blue, lit; the bra's rose
-    has blue over green) turn transparent where the graft lies behind them (`armring`), so the bra ends on the
-    texture's curve, not on a row of triangles. Near the cut (`armback`) its back glows dimly in its colour: the bra's
-    edges stand off our shoulder, and past them the model's unlit inside showed black."""
+def _back(mat):
+    """The model's material near its cut (`armback`): its back glows dimly in its colour (the bra's edges stand off our
+    shoulder, and past them the model's unlit inside showed black)."""
     nt = mat.node_tree
-    if "ArmCutMix" in nt.nodes: return
+    if "ArmBackMix" in nt.nodes: return
     out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"); src = out.inputs["Surface"].links[0].from_socket
     tex = next(n for n in nt.nodes if n.type == "TEX_IMAGE")
-    attr = {}
-    for k in ("armzone", "armring", "armback"):
-        a = nt.nodes.new("ShaderNodeAttribute"); a.attribute_name = k; attr[k] = a.outputs["Fac"]
-    sep = nt.nodes.new("ShaderNodeSeparateColor"); nt.links.new(tex.outputs["Color"], sep.inputs[0])
-    def math(op, a, b):
-        m = nt.nodes.new("ShaderNodeMath"); m.operation = op
-        for k, x in enumerate((a, b)):
-            if isinstance(x, (int, float)): m.inputs[k].default_value = x
-            else: nt.links.new(x, m.inputs[k])
-        return m.outputs[0]
-    R, G, B = sep.outputs[0], sep.outputs[1], sep.outputs[2]
-    skin = math("MULTIPLY", math("MULTIPLY", math("GREATER_THAN", math("SUBTRACT", R, G), 0.0),
-                                 math("GREATER_THAN", math("SUBTRACT", G, B), 0.0)), math("GREATER_THAN", R, SKIN_RED))
-    clear = math("MULTIPLY", math("MULTIPLY", math("GREATER_THAN", attr["armzone"], 0.99),
-                                  math("GREATER_THAN", attr["armring"], 0.99)), skin)
-    tr = nt.nodes.new("ShaderNodeBsdfTransparent"); mix = nt.nodes.new("ShaderNodeMixShader"); mix.name = "ArmCutMix"
-    nt.links.new(clear, mix.inputs[0]); nt.links.new(src, mix.inputs[1]); nt.links.new(tr.outputs[0], mix.inputs[2])
+    a = nt.nodes.new("ShaderNodeAttribute"); a.attribute_name = "armback"
+    near = nt.nodes.new("ShaderNodeMath"); near.operation = "GREATER_THAN"; near.inputs[1].default_value = 0.5
+    nt.links.new(a.outputs["Fac"], near.inputs[0])
     geo = nt.nodes.new("ShaderNodeNewGeometry")
+    on = nt.nodes.new("ShaderNodeMath"); on.operation = "MULTIPLY"
+    nt.links.new(geo.outputs["Backfacing"], on.inputs[0]); nt.links.new(near.outputs[0], on.inputs[1])
     glow = nt.nodes.new("ShaderNodeEmission"); glow.inputs["Strength"].default_value = BACK_GLOW
     nt.links.new(tex.outputs["Color"], glow.inputs["Color"])
     back = nt.nodes.new("ShaderNodeMixShader"); back.name = "ArmBackMix"
-    nt.links.new(math("MULTIPLY", geo.outputs["Backfacing"], math("GREATER_THAN", attr["armback"], 0.5)), back.inputs[0])
-    nt.links.new(mix.outputs[0], back.inputs[1]); nt.links.new(glow.outputs[0], back.inputs[2])
+    nt.links.new(on.outputs[0], back.inputs[0]); nt.links.new(src, back.inputs[1]); nt.links.new(glow.outputs[0], back.inputs[2])
     nt.links.new(back.outputs[0], out.inputs["Surface"])
 
 def _arm_material(mat, image):
@@ -308,13 +312,9 @@ def finish(ob, r, g, Wv, names, log=print):
     log("arms: tone arm", np.round(t_arm, 3).tolist(), "hand", np.round(t_hand, 3).tolist(),
         "model", np.round(hero_arm, 3).tolist(), np.round(hero_hand, 3).tolist())
     amat = _arm_material(ob.active_material, g["image"])
-    # weights under the model's kept surface: its own (nearest kept vertex)
-    keep = np.nonzero(~gone[inv])[0]; kk = KDTree(len(keep))
-    for i, v in enumerate(keep): kk.insert(V[v], i)
-    kk.balance()
     allnames = list(dict.fromkeys(list(names) + list(g["order"]) + [_mirror_name(n) for n in g["order"]]))
     cix = {n: j for j, n in enumerate(allnames)}
-    Ps, Fs, Us, Ws, Ts, n0 = [], [], [], [], [], 0; Ul = U.tolist()
+    pieces, Fs, Us, Ts, n0 = [], [], [], [], 0; Ul = U.tolist()
     for s, sg in (("L", 1.0), ("R", -1.0)):
         vid, fidx, P, under, dring = sides[s]; cut = cuts[s]; under = under.copy()
         rem = np.full(len(g["P"]), -1); rem[vid] = np.arange(len(vid)); F = [rem[g["faces"][k]] for k in fidx]
@@ -335,24 +335,17 @@ def finish(ob, r, g, Wv, names, log=print):
             if kept[f] and (under[i] or (d < GRAFT["snap"] and agree > 0.3)):
                 under[i] = True; tgt[i] = co - n * GRAFT["depth"]; pull[i] = 1.0
             elif not kept[f] and ((d < GRAFT["conform"] and agree > GRAFT["agree"]) or (seal[i] > 0 and d < GRAFT["seal"] and agree > 0)):
-                tgt[i] = co - n * GRAFT["depth"]; pull[i] = free[i]
-        pull = _smooth(pull, Eg, GRAFT["smooth"], fixed=under)
+                rim = dring[i] < GRAFT["rim"]
+                tgt[i] = co - n * GRAFT["rim_depth" if rim else "depth"]; pull[i] = 1.0 if rim else free[i]
+        pull = _smooth(pull, Eg, GRAFT["smooth"], fixed=under | ((dring < GRAFT["rim"]) & (pull > 0)))
         P = P + pull[:, None] * (tgt - P)
-        Wo = np.zeros((len(P), len(allnames)), np.float32)
-        for j, n in enumerate(g["order"]):
-            Wo[:, cix[n if s == "L" else _mirror_name(n)]] += g["W"][vid, j]
-        b = _smooth(under.astype(float), Eg, 4, fixed=under)
-        Wh = np.zeros_like(Wo)
-        for i in np.nonzero(b > 0)[0]: Wh[i, :len(names)] = Wv[keep[kk.find(P[i])[1]]]
-        Wo = b[:, None] * Wh + (1 - b[:, None]) * Wo; Wo /= np.maximum(Wo.sum(1, keepdims=True), 1e-9)
         hw = np.clip(g["hw"][vid], 0, 1)[:, None]; tone = np.ones((len(P), 4), np.float32)
         tone[:, :3] = (1 - hw) * t_arm + hw * t_hand
-        Ps.append(P); Ws.append(Wo); Ts.append(tone)
+        pieces.append(dict(s=s, vid=vid, P=P, under=under, dring=dring, Eg=Eg)); Ts.append(tone)
         Fs += [list(f + n0) if s == "L" else list((f + n0)[::-1]) for f in F]
         Us += [g["uvs"][k] if s == "L" else g["uvs"][k][::-1] for k in fidx]; n0 += len(P)
-    P = np.concatenate(Ps); Wg = np.concatenate(Ws); tone = np.concatenate(Ts)
-    # near its border, the cut where the graft does not lie under (or just over) it stays, the model's own skin; along
-    # the border (`armzone`) the model turns transparent where the graft lies behind it (`armring`)
+    P = np.concatenate([pc["P"] for pc in pieces]); tone = np.concatenate(Ts)
+    # near its border, the cut where the graft does not lie under (or just over) it stays, the model's own skin
     bg = BVHTree.FromPolygons(P.tolist(), [[int(v) for v in f] for f in Fs])
     Nn = np.empty(len(V) * 3); me.vertices.foreach_get("normal", Nn); Nn = Nn.reshape(-1, 3)
     def behind(i, ahead, depth=GRAFT["behind"]):
@@ -362,17 +355,62 @@ def finish(ob, r, g, Wv, names, log=print):
     pits = (pit(U, 1) > 0) | (pit(U, -1) > 0)                 # not in the armpits: kept there, it was stretched
     for u in np.nonzero(_grow(adj, ~cut_all, cut_all, GRAFT["check"]) & gone & ~pits)[0]:
         bare[u] = not behind(first[u], GRAFT["hide"], GRAFT["under"])
-    gone &= ~bare; zone = (ring | bare)[inv]
-    seen = np.zeros(len(V), np.float32)
-    for i in np.nonzero(zone)[0]: seen[i] = behind(i, GRAFT["ahead"])
+    gone &= ~bare
+    # the model's weights across its cut fade from the bra's beside it (the nearest uncut vertex's) to its own over
+    # BLEND m: the vertices of the cut it keeps (ring, bare skin) move with the bra (on its own weights, its arm fused to
+    # its sides, they swung out with the arms as fins under the armpits), and the graft along the border, on this field,
+    # moves with them
+    lo, hi = U[cut_all].min(0) - 0.05, U[cut_all].max(0) + 0.05
+    src = np.nonzero(~cut_all & ((U > lo) & (U < hi)).all(1))[0]; ks = KDTree(len(src))
+    for i, v in enumerate(src): ks.insert(U[v], i)
+    ks.balance()
+    cv = np.nonzero(cut_all)[0]; nb = [ks.find(U[v]) for v in cv]
+    t = np.clip(np.array([x[2] for x in nb]) / BLEND, 0, 1)[:, None]; t = t * t * (3 - 2 * t)
+    Wu[cv] = (1 - t) * Wu[src[[x[1] for x in nb]]] + t * Wu[cv]; Wv[:] = Wu[inv]
+    fm._write_groups(ob, Wv, names)
+    # the graft's weights: the model's (interpolated on its nearest face) under the kept model and inside it (our torso
+    # there, left to our weights, swung out through the bra with the arms) and up to `hold` from them or the ring,
+    # fading to ours by `fade`
+    Tb = tri[((U[tri].min(1) > lo) & (U[tri].max(1) < hi)).all(1)]; Tk = Tb[(~gone)[Tb].all(1)]
+    bk = BVHTree.FromPolygons(Ul, Tk.tolist()); ba = BVHTree.FromPolygons(Ul, Tb.tolist()); kb = (~gone)[Tb].all(1)
+    Ws, deep = [], []
+    def field(T, f, co):
+        a, b_, c_ = U[T[f]]; v0, v1, v2 = b_ - a, c_ - a, np.array(co) - a
+        d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1; den = max(d00 * d11 - d01 * d01, 1e-18)
+        y = (d11 * d20 - d01 * d21) / den; z = (d00 * d21 - d01 * d20) / den
+        return np.clip([1 - y - z, y, z], 0, 1) @ Wu[T[f]]
+    for pc in pieces:
+        P_, vid, under = pc["P"], pc["vid"], pc["under"]
+        inside = np.zeros(len(P_), bool)
+        for i in np.nonzero(g["limb"][vid] < 0.5)[0]:    # behind the model's nearest face, a kept one
+            co, n, f, d = ba.find_nearest(Vector(P_[i]))
+            inside[i] = co is not None and kb[f] and (Vector(P_[i]) - co) @ n < -GRAFT["depth"] * 0.5
+        hid = under | inside
+        Wo = np.zeros((len(P_), len(allnames)), np.float32)
+        for j, n in enumerate(g["order"]):
+            Wo[:, cix[n if pc["s"] == "L" else _mirror_name(n)]] += g["W"][vid, j]
+        geo = _geo(P_, pc["Eg"], hid | (pc["dring"] < 0.01))
+        b = np.clip((GRAFT["fade"] - geo) / (GRAFT["fade"] - GRAFT["hold"]), 0, 1); b = b * b * (3 - 2 * b)
+        Wh = np.zeros_like(Wo)
+        for i in np.nonzero(b > 0)[0]:
+            T, bv = (Tk, bk) if hid[i] else (Tb, ba)
+            co, n, f, d = bv.find_nearest(Vector(P_[i])); Wh[i, :len(names)] = field(T, f, co)
+        Wo = b[:, None] * Wh + (1 - b[:, None]) * Wo; Ws.append(Wo / np.maximum(Wo.sum(1, keepdims=True), 1e-9))
+        deep.append(hid & (_geo(P_, pc["Eg"], ~hid) > GRAFT["tuck"]))
+        log("arms: graft", pc["s"], "under", int(under.sum()), "inside", int((inside & ~under).sum()),
+            "on the model's weights", int((b > 0.99).sum()), "deep", int(deep[-1].sum()))
+    Wg = np.concatenate(Ws); deep = np.concatenate(deep)
+    # what lies deeper under the kept model than `tuck` goes: it showed through the bra's sides in the poses
+    fk = [k for k, f in enumerate(Fs) if not deep[f].all()]; used = np.zeros(len(P), bool)
+    for k in fk: used[Fs[k]] = True
+    rem = np.cumsum(used) - 1; Fs = [list(rem[Fs[k]]) for k in fk]; Us = [Us[k] for k in fk]
+    P, Wg, tone = P[used], Wg[used], tone[used]
     grp = ob.vertex_groups.new(name="ArmCut"); grp.add(np.nonzero(gone[inv])[0].tolist(), 1.0, "REPLACE")
     m = ob.modifiers.new("ArmCut", "MASK"); m.vertex_group = "ArmCut"; m.invert_vertex_group = True   # (the group first)
-    me.attributes.new("armzone", "FLOAT", "POINT").data.foreach_set("value", zone.astype(np.float32))
-    me.attributes.new("armring", "FLOAT", "POINT").data.foreach_set("value", seen)
     near_cut = _grow(adj, cut_all, ~cut_all, BACK_HOPS)[inv].astype(np.float32)
     me.attributes.new("armback", "FLOAT", "POINT").data.foreach_set("value", near_cut)
-    _alpha(ob.active_material)
-    log("arms: border verts %d (kept for want of the graft %d), clear %d" % (int(zone.sum()), int(bare[inv].sum()), int(seen.sum())))
+    _back(ob.active_material)
+    log("arms: kept for want of the graft %d" % int(bare[inv].sum()))
     mesh = bpy.data.meshes.new(NAME); mesh.from_pydata(P.tolist(), [], Fs); mesh.update()
     mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", np.concatenate(Us).ravel())
     mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), bool)); mesh.materials.append(amat)
