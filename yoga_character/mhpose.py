@@ -374,8 +374,8 @@ def _points(name):
     dg = bpy.context.evaluated_depsgraph_get(); ob = bpy.data.objects[name].evaluated_get(dg); me = ob.to_mesh()
     P = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", P); P = P.reshape(-1, 3)
     M = ob.matrix_world; P = P @ np.array(M.to_3x3()).T + np.array(M.translation); ob.to_mesh_clear()
-    if name == "HeroLow" and "HeroHands" in bpy.data.objects:     # the low copy's hands are masked: the grafted ones
-        P = np.r_[P, _points("HeroHands")]
+    if name == "HeroLow" and "HeroArms" in bpy.data.objects:      # the low copy's arms are masked: the grafted ones
+        P = np.r_[P, _points("HeroArms")]
     return P
 
 def ground():

@@ -1,0 +1,391 @@
+"""The complete model's arms: MakeHuman's, grafted on at the bra's edges (full_model.build calls prepare() and finish()).
+
+The model was sculpted with its arms hanging against its sides: from the armpit down, arm and torso are one fused
+surface, and its four fingers are one fused block. Raised (tree, triangle, downward dog), the armpit stretched into a
+web streaked with the texture's creases (the texture was never seen there); the fingers could not be posed at all
+(mittens, claws, lumps at the knuckles). Our MakeHuman body's arms are modelled apart from the torso, with separate
+fingers, and are rigged for this skeleton, so they replace the model's:
+
+- the cut: the model's skin reachable from its forearm without crossing the bra (its texture's rose: straps, cups,
+  side panels, racerback, band): the arm, the hand, the shoulder outside the strap, the shoulder blade outside the
+  racerback. Every edge of it is a bra edge. Each side is cut on its own texture. It is masked (vertex group
+  `ArmCut`, a Mask modifier on the model and its low copy) except along its border (`armzone`: CUT["ring"] edges
+  either side), where the model's skin texels turn transparent wherever the graft lies behind them (`armring`), so
+  the bra ends on the texture's curve, not on a row of triangles, and near the border wherever the graft does not
+  cover it (the bra's edges stand off our shoulder; cut there, they opened holes into the body).
+- the graft (object HeroArms): our body as posed like the model (the proxy) wherever its nearest model point is in
+  the cut or kept near it, or it is our arm. Under the kept model it lies GRAFT["depth"] beneath the skin and takes
+  the model's weights; elsewhere it keeps MakeHuman's weights and is drawn onto the model's arm (the silhouette stays
+  the model's), except in the armpit (ARMPIT) away from the border, whose own folds are what opens when the arm is
+  raised. The hand is scaled about the wrist to the model's wrist size (SIZE_AT) and its bones move with it. The
+  right graft is the left one mirrored: the model is mirror-symmetric, the two hands' ICP fits differed by 10%.
+- its material: the model's, on MakeHuman's skin texture toned to the model's arm and hand colours (point colour
+  `armtone`: the two tones blended by the hand's weight).
+"""
+import bpy
+import numpy as np
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
+
+NAME = "HeroArms"
+CUT = dict(soft=10, level=0.4, armish=0.05, ring=1)
+# the bra: the texture's rose per vertex smoothed `soft` passes over the surface, above `level` (scattered rose texels
+# in the skin walled the shoulder blade off from the arm; at 0.5 the right strap's join with the racerback let the cut
+# over the shoulder into the neck and the hair); the cut runs through vertices with `armish` arm weight, or above the
+# band, never the head's or neck's; `ring`: edges of it the model keeps along its border
+GRAFT = dict(over=0.025, near=0.04, depth=0.0006, conform=0.02, agree=0.5, smooth=6, snap=0.02, seal=0.03,
+             behind=0.01, ahead=0.002, check=4, under=0.003, hide=0.01)
+# m: our body joins the graft where the model is kept within `over` of the cut, and nowhere farther than `near` from
+# the model; under the kept model it lies `depth` below its skin; elsewhere it is drawn onto the model where that is
+# within `conform` and the normals agree (`agree`, cosine), that pull smoothed `smooth` passes over the graft. Within
+# `snap` of the model's kept ring (facing the same way) it always lies under it, with its weights: what the ring's
+# transparent skin shows (left to our armpit's shape or arm weights, the ring showed the body's inside); within `seal`
+# of it, it is drawn onto the model fully, the armpit and the hand's freedom aside, up to `seal` away (gaps of 6-8 mm
+# between the ring and our shoulder and armpit opened slits onto the model's inside). The ring's skin turns
+# transparent only where the graft lies at most `behind` beneath it (or `ahead` before it); elsewhere it stays.
+# Within `check` edges of the model's border, the cut stays the model's where the graft is not at most `under` beneath
+# it or `hide` over it (the bra's edges stand off our shoulder: the cut there opened holes into the body)
+BACK_GLOW, BACK_HOPS = 0.35, 20   # the model's back within BACK_HOPS edges of the cut: its texture glowing this much
+SKIN_RED = 0.17    # linear red above which a texel counts as lit skin (full_model._labels: 0.45 in sRGB)
+ARMPIT = ((-0.035, 0.0, -0.10), (0.05, 0.08, 0.09))   # m, from the shoulder joint (x inward): our armpit keeps its shape
+SIZE_AT = (-0.012, -0.004, 0.004)   # m along the forearm from the wrist joint: sections whose sizes set the hand's scale
+HAND_PARTS = ("wrist", "finger", "metacarpal")
+ARM_PARTS = HAND_PARTS + ("lowerarm", "upperarm", "shoulder01")
+
+
+def _fm():
+    import full_model
+    return full_model
+
+def _part(n, s, parts): return n.endswith("." + s) and n.split(".")[0].startswith(parts)
+def _image(ob): return next(n.image for n in ob.active_material.node_tree.nodes if n.type == "TEX_IMAGE")
+def _mirror_name(n): return n[:-2] + ".R" if n.endswith(".L") else (n[:-2] + ".L" if n.endswith(".R") else n)
+def _mx(p): return np.asarray(p, float) * np.array([-1.0, 1.0, 1.0])
+
+def _hero(ob):
+    """The model welded at its texture seams (world space): points, triangles, and the map from its vertices."""
+    fm = _fm(); me = ob.data; V = fm._co(me, ob.matrix_world); first, inv = fm._weld(V)
+    tri = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", tri)
+    return V, V[first], inv[tri.reshape(-1, 3)], inv, first
+
+def _edges(tri):
+    E = np.sort(np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]], 1); E = E[E[:, 0] != E[:, 1]]
+    n = int(tri.max()) + 1; k = np.unique(E[:, 0] * n + E[:, 1])
+    return np.c_[k // n, k % n]
+
+def _csr(n, E):
+    a = np.r_[E[:, 0], E[:, 1]]; b = np.r_[E[:, 1], E[:, 0]]; o = np.argsort(a, kind="stable")
+    return np.r_[0, np.cumsum(np.bincount(a, minlength=n))], b[o]
+
+def _grow(adj, start, allowed, hops=None):
+    """Vertices reachable from `start` (mask) through `allowed` ones, within `hops` steps if given."""
+    ptr, idx = adj; seen = start.copy(); fr = np.nonzero(start)[0]; k = 0
+    while len(fr) and (hops is None or k < hops):
+        cnt = ptr[fr + 1] - ptr[fr]; off = np.repeat(ptr[fr] - np.r_[0, np.cumsum(cnt)[:-1]], cnt)
+        nb = idx[np.arange(cnt.sum()) + off]; nb = np.unique(nb[allowed[nb] & ~seen[nb]])
+        seen[nb] = True; fr = nb; k += 1
+    return seen
+
+def _smooth(x, E, passes, fixed=None):
+    n = len(x); deg = np.maximum(np.bincount(E.ravel(), minlength=n), 1).astype(float)
+    x0 = x.copy()
+    for _ in range(passes):
+        acc = np.bincount(E[:, 0], x[E[:, 1]], n) + np.bincount(E[:, 1], x[E[:, 0]], n)
+        x = 0.5 * x + 0.5 * acc / deg
+        if fixed is not None: x[fixed] = x0[fixed]
+    return x
+
+def _section(P, T, o, d):
+    """The cross-section of triangles T by the plane through o normal to d: centre and mean radius (length-weighted)."""
+    s = (P - o) @ d; S = s[T]; T = T[(S.min(1) < 0) & (S.max(1) > 0)]; S = s[T]
+    mids, lens = [], []
+    for t, st in zip(T, S):
+        pts = [P[t[i]] + st[i] / (st[i] - st[j]) * (P[t[j]] - P[t[i]])
+               for i, j in ((0, 1), (1, 2), (2, 0)) if (st[i] > 0) != (st[j] > 0)]
+        if len(pts) == 2: mids.append((pts[0] + pts[1]) / 2); lens.append(np.linalg.norm(pts[1] - pts[0]))
+    mids, lens = np.array(mids), np.array(lens)
+    c = (mids * lens[:, None]).sum(0) / lens.sum()
+    return c, float((np.linalg.norm(mids - c, axis=1) * lens).sum() / lens.sum())
+
+def _forearm(new, s):
+    h, t, _ = new["lowerarm02." + s]; d = np.array(t - h); return d / np.linalg.norm(d)
+
+def _wrist_piece(U, tri, w, fa):
+    """The model's wrist region near w: the connected piece the forearm is in (at rest the hand touches the thigh)."""
+    near = np.linalg.norm(U - w, axis=1) < 0.12; ax = (U - w) @ fa
+    rad = np.linalg.norm((U - w) - ax[:, None] * fa, axis=1)
+    T = tri[near[tri].all(1)]; adj = _csr(len(U), _edges(T))
+    seed = near & (ax > -0.06) & (ax < -0.02) & (rad < 0.035)
+    return _grow(adj, seed, near) & (ax > -0.09) & (ax < 0.03)
+
+
+def prepare(ob, r, new, X, W, order, tris, log=print):
+    """Move the hand bones in `new` (both sides) onto our hand scaled to the model's wrist; returns our body for the
+    graft (the hand moved with its bones) and the hands' bone segments for full_model._hand_weights."""
+    fm = _fm(); body = bpy.data.objects["Body"]
+    _, U, tri, _, _ = _hero(ob)
+    w0 = np.array(new["wrist.L"][0]); fa = _forearm(new, "L")
+    Th = tri[_wrist_piece(U, tri, w0, fa)[tri].all(1)]
+    ours = W[:, [j for j, n in enumerate(order) if _part(n, "L", ARM_PARTS)]].sum(1) > 0.5
+    Tx = tris[ours[tris].all(1)]
+    sizes = [_section(U, Th, w0 + fa * a, fa)[1] / _section(X, Tx, w0 + fa * a, fa)[1] for a in SIZE_AT]
+    k = float(np.mean(sizes))
+    dt = _section(U, Th, w0, fa)[0] - (w0 + k * (_section(X, Tx, w0, fa)[0] - w0))
+    move = lambda p: w0 + k * (np.asarray(p, float) - w0) + dt
+    log("arms: hand scale %.3f" % k, "sections", np.round(sizes, 3).tolist(), "shift mm", np.round(dt * 1000, 1).tolist())
+    group = fm._group(r, "wrist.L")
+    for b in group:
+        h, t, z = new[b]; new[b] = (Vector(move(h)), Vector(move(t)), z)
+    for b in group:                                        # the right hand: the left one mirrored
+        h, t, z = new[b]; rb = _mirror_name(b); zr = Vector((-z.x, z.y, z.z))
+        if zr.dot(new[rb][2]) < 0: zr = -zr
+        new[rb] = (Vector(_mx(h)), Vector(_mx(t)), zr)
+    for s in ("L", "R"):                                   # the forearm ends at the wrist joint
+        h, t, z = new["lowerarm02." + s]; new["lowerarm02." + s] = (h, new["wrist." + s][0].copy(), z)
+    hw = W[:, [j for j, n in enumerate(order) if _part(n, "L", HAND_PARTS)]].sum(1)
+    limb = W[:, [j for j, n in enumerate(order) if _part(n, "L", HAND_PARTS + ("lowerarm", "upperarm"))]].sum(1)
+    P = X + np.clip(hw, 0, 1)[:, None] * (move(X) - X)     # our hand moves with its bones, the forearm blends over
+    me = body.data; uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 2)
+    faces = [np.array(p.vertices) for p in me.polygons]; uvs = [uv[p.loop_start:p.loop_start + p.loop_total] for p in me.polygons]
+    hands = {s: [(b, np.array(new[b][0]), np.array(new[b][1])) for b in fm._group(r, "wrist." + s)] for s in ("L", "R")}
+    return {"P": P, "faces": faces, "uvs": uvs, "W": W, "order": list(order), "hw": hw, "limb": limb, "image": _image(body),
+            "shoulder": np.array(new["upperarm01.L"][0]), "w": np.array(new["wrist.L"][0]), "fa": fa, "hands": hands}
+
+
+def _cut(U, adj, E, bra_v, Wu, names, band, log):
+    """Per side: the model's welded vertices in the cut, the ones it keeps of them (its ring), and the kept ones near
+    it (see the module notes)."""
+    bra = _smooth(bra_v.astype(float), E, CUT["soft"]) > CUT["level"]
+    head = Wu[:, [j for j, n in enumerate(names) if n.startswith(("head", "neck", "ponytail"))]].sum(1)
+    out = {}
+    for s in ("L", "R"):
+        arm = Wu[:, [j for j, n in enumerate(names) if _part(n, s, ARM_PARTS)]].sum(1)
+        ok = ~bra & ((arm > CUT["armish"]) | (U[:, 2] > band)) & (head < 0.5)
+        fore = Wu[:, names.index("lowerarm01." + s)] > 0.8
+        cut = _grow(adj, fore & ok, ok)
+        main = _grow(adj, np.arange(len(U)) == np.argmin(U[:, 2]), ~cut)     # bits of the model left inside it
+        cut = _grow(adj, cut, ~main)
+        ring = _grow(adj, ~cut, cut, CUT["ring"]) & cut
+        outer = _grow(adj, cut, bra, CUT["ring"]) & ~cut
+        lo, hi = U[cut].min(0) - GRAFT["over"], U[cut].max(0) + GRAFT["over"]
+        box = np.nonzero(((U > lo) & (U < hi)).all(1) & ~cut)[0]
+        cu = np.nonzero(cut)[0]; kc = KDTree(len(cu))
+        for i, v in enumerate(cu): kc.insert(U[v], i)
+        kc.balance()
+        close = np.zeros(len(U), bool); close[box] = [kc.find(U[v])[2] < GRAFT["over"] for v in box]
+        near = _grow(adj, cut, close) & ~cut              # kept, within `over` of the cut and joined to it by such
+        out[s] = {"cut": cut, "gone": cut & ~ring, "ring": ring | outer, "near": near}
+        log("arms: cut", s, int(cut.sum()), "kept ring", int(ring.sum()), "near", int(near.sum()),
+            "bbox", np.round(U[cut].min(0), 3).tolist(), np.round(U[cut].max(0), 3).tolist())
+    return out
+
+
+def _alpha(mat):
+    """The model's material along its cut (`armzone`): its skin texels (red over green over blue, lit; the bra's rose
+    has blue over green) turn transparent where the graft lies behind them (`armring`), so the bra ends on the
+    texture's curve, not on a row of triangles. Near the cut (`armback`) its back glows dimly in its colour: the bra's
+    edges stand off our shoulder, and past them the model's unlit inside showed black."""
+    nt = mat.node_tree
+    if "ArmCutMix" in nt.nodes: return
+    out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"); src = out.inputs["Surface"].links[0].from_socket
+    tex = next(n for n in nt.nodes if n.type == "TEX_IMAGE")
+    attr = {}
+    for k in ("armzone", "armring", "armback"):
+        a = nt.nodes.new("ShaderNodeAttribute"); a.attribute_name = k; attr[k] = a.outputs["Fac"]
+    sep = nt.nodes.new("ShaderNodeSeparateColor"); nt.links.new(tex.outputs["Color"], sep.inputs[0])
+    def math(op, a, b):
+        m = nt.nodes.new("ShaderNodeMath"); m.operation = op
+        for k, x in enumerate((a, b)):
+            if isinstance(x, (int, float)): m.inputs[k].default_value = x
+            else: nt.links.new(x, m.inputs[k])
+        return m.outputs[0]
+    R, G, B = sep.outputs[0], sep.outputs[1], sep.outputs[2]
+    skin = math("MULTIPLY", math("MULTIPLY", math("GREATER_THAN", math("SUBTRACT", R, G), 0.0),
+                                 math("GREATER_THAN", math("SUBTRACT", G, B), 0.0)), math("GREATER_THAN", R, SKIN_RED))
+    clear = math("MULTIPLY", math("MULTIPLY", math("GREATER_THAN", attr["armzone"], 0.99),
+                                  math("GREATER_THAN", attr["armring"], 0.99)), skin)
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent"); mix = nt.nodes.new("ShaderNodeMixShader"); mix.name = "ArmCutMix"
+    nt.links.new(clear, mix.inputs[0]); nt.links.new(src, mix.inputs[1]); nt.links.new(tr.outputs[0], mix.inputs[2])
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    glow = nt.nodes.new("ShaderNodeEmission"); glow.inputs["Strength"].default_value = BACK_GLOW
+    nt.links.new(tex.outputs["Color"], glow.inputs["Color"])
+    back = nt.nodes.new("ShaderNodeMixShader"); back.name = "ArmBackMix"
+    nt.links.new(math("MULTIPLY", geo.outputs["Backfacing"], math("GREATER_THAN", attr["armback"], 0.5)), back.inputs[0])
+    nt.links.new(mix.outputs[0], back.inputs[1]); nt.links.new(glow.outputs[0], back.inputs[2])
+    nt.links.new(back.outputs[0], out.inputs["Surface"])
+
+def _arm_material(mat, image):
+    """The model's material on MakeHuman's skin texture, multiplied by the point colour `armtone` (linear RGB)."""
+    m = mat.copy(); m.name = NAME; nt = m.node_tree
+    tex = next(n for n in nt.nodes if n.type == "TEX_IMAGE"); tex.image = image
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    tone = nt.nodes.new("ShaderNodeAttribute"); tone.attribute_name = "armtone"
+    mul = nt.nodes.new("ShaderNodeMix"); mul.name = "ArmTone"; mul.data_type = "RGBA"; mul.blend_type = "MULTIPLY"
+    mul.inputs[0].default_value = 1.0
+    a, b = [i for i in mul.inputs if i.type == "RGBA"][:2]
+    nt.links.new(tex.outputs["Color"], a); nt.links.new(tone.outputs["Color"], b)
+    nt.links.new(next(o for o in mul.outputs if o.type == "RGBA"), bsdf.inputs["Base Color"])
+    return m
+
+def _pixels(image):
+    w, h = image.size; px = np.empty(w * h * 4, np.float32); image.pixels.foreach_get(px); return px.reshape(h, w, 4)
+
+def _at(px, uv):
+    """Texels of px at uv (nearest), as stored (sRGB)."""
+    h, w = px.shape[:2]
+    return px[np.clip(((uv[:, 1] % 1) * h).astype(int), 0, h - 1), np.clip(((uv[:, 0] % 1) * w).astype(int), 0, w - 1), :3]
+
+def _linear(c): return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+def _inside(P, c, r):
+    return np.clip(1 - np.linalg.norm((P - c) / r, axis=1), 0, 1)
+
+def _remove(name):
+    old = bpy.data.objects.get(name)
+    if old is not None:
+        me = old.data; bpy.data.objects.remove(old, do_unlink=True)
+        if me.users == 0: bpy.data.meshes.remove(me)
+
+
+def _graft_side(s, g, U, kd, cut, log):
+    """Our body's piece for side s: its vertices (indices into ours, its points, mirrored for R), its faces (indices
+    into ours) and which of its points lie under the model's kept surface."""
+    P = g["P"] if s == "L" else _mx(g["P"])
+    side = g["P"][:, 0] > 0.005
+    near_j = np.zeros(len(P), int); near_d = np.full(len(P), 9.0)
+    for i in np.nonzero(side)[0]:
+        _, j, d = kd.find(P[i]); near_j[i] = j; near_d[i] = d
+    rk = np.nonzero(cut["ring"] & ~cut["gone"])[0]; kr = KDTree(len(rk))
+    for i, v in enumerate(rk): kr.insert(U[v], i)
+    kr.balance()
+    dring = np.full(len(P), 9.0)
+    for i in np.nonzero(side & (near_d < GRAFT["near"]))[0]: dring[i] = kr.find(P[i])[2]
+    region = cut["cut"] | cut["near"]
+    take = side & ((g["limb"] > 0.5) | ((near_d < GRAFT["near"]) & region[near_j]) | (dring < GRAFT["snap"]))
+    fidx = [k for k, f in enumerate(g["faces"]) if take[f].all()]
+    vid = np.unique(np.concatenate([g["faces"][k] for k in fidx])); rem = np.full(len(P), -1); rem[vid] = np.arange(len(vid))
+    Ef = np.concatenate([np.c_[rem[g["faces"][k]], np.roll(rem[g["faces"][k]], -1)] for k in fidx]); adj = _csr(len(vid), Ef)
+    comp = np.full(len(vid), -1); sizes = []
+    while (comp < 0).any():                                # the largest connected piece (stray bits of torso go)
+        st = np.zeros(len(vid), bool); st[np.argmax(comp < 0)] = True
+        m = _grow(adj, st, comp < 0); comp[m] = len(sizes); sizes.append(int(m.sum()))
+    keep = np.zeros(len(P), bool); keep[vid[comp == int(np.argmax(sizes))]] = True
+    fidx = [k for k in fidx if keep[g["faces"][k]].all()]
+    vid = np.unique(np.concatenate([g["faces"][k] for k in fidx]))
+    under = (~cut["gone"] & region)[near_j[vid]] & (g["limb"][vid] < 0.5)
+    log("arms: graft", s, "verts", len(vid), "under the kept model", int(under.sum()), "pieces", sizes[:6])
+    return vid, fidx, P[vid], under, dring[vid]
+
+
+def finish(ob, r, g, Wv, names, log=print):
+    """Cut the model's arms, build the grafted ones. `Wv`, `names`: the model's weights (per vertex)."""
+    for n in (NAME, "HeroHands"): _remove(n)
+    fm = _fm(); V, U, tri, inv, first = _hero(ob)
+    E = _edges(tri); adj = _csr(len(U), E)
+    me = ob.data; lv = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", lv)
+    uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 2)
+    vuv = np.zeros((len(V), 2)); vuv[lv] = uv; c = _at(_pixels(_image(ob)), vuv)       # per model vertex, sRGB
+    bra_c, skin_c = fm._labels(c)
+    bra_v = np.bincount(inv, bra_c.astype(float), len(U)) / np.maximum(np.bincount(inv, minlength=len(U)), 1)
+    Wu = np.zeros((len(U), Wv.shape[1]), np.float32); Wu[inv] = Wv
+    cuts = _cut(U, adj, E, bra_v, Wu, names, float(ob.get("band_top", 1.19)), log)
+    gone = cuts["L"]["gone"] | cuts["R"]["gone"]; ring = cuts["L"]["ring"] | cuts["R"]["ring"]
+    kd = KDTree(len(U))
+    for i, p in enumerate(U): kd.insert(p, i)
+    kd.balance()
+    sides = {s: _graft_side(s, g, U, kd, cuts[s], log) for s in ("L", "R")}
+    # tones: the model's arm and hand skin against ours (the armpits left out)
+    pit = lambda P, sg: _inside(P, (g["shoulder"] + np.array(ARMPIT[0])) * [sg, 1, 1], np.array(ARMPIT[1]))
+    hand_u = Wu[:, [j for j, n in enumerate(names) if _part(n, "L", HAND_PARTS)]].sum(1) > 0.5
+    sel = cuts["L"]["gone"][inv] & skin_c & (pit(V, 1) == 0)
+    hero_arm, hero_hand = _linear(c[sel & ~hand_u[inv]]).mean(0), _linear(c[sel & hand_u[inv]]).mean(0)
+    vid, fidx = sides["L"][:2]
+    fv = np.concatenate([g["faces"][k] for k in fidx]); fuv = np.concatenate([g["uvs"][k] for k in fidx])
+    mh = _linear(_at(_pixels(g["image"]), fuv)); ok = pit(g["P"][fv], 1) == 0; hv = g["hw"][fv] > 0.5
+    mh_arm, mh_hand = mh[ok & ~hv].mean(0), mh[ok & hv].mean(0)
+    t_arm = np.clip(hero_arm / np.maximum(mh_arm, 1e-4), 0.5, 4.0); t_hand = np.clip(hero_hand / np.maximum(mh_hand, 1e-4), 0.5, 4.0)
+    log("arms: tone arm", np.round(t_arm, 3).tolist(), "hand", np.round(t_hand, 3).tolist(),
+        "model", np.round(hero_arm, 3).tolist(), np.round(hero_hand, 3).tolist())
+    amat = _arm_material(ob.active_material, g["image"])
+    # weights under the model's kept surface: its own (nearest kept vertex)
+    keep = np.nonzero(~gone[inv])[0]; kk = KDTree(len(keep))
+    for i, v in enumerate(keep): kk.insert(V[v], i)
+    kk.balance()
+    allnames = list(dict.fromkeys(list(names) + list(g["order"]) + [_mirror_name(n) for n in g["order"]]))
+    cix = {n: j for j, n in enumerate(allnames)}
+    Ps, Fs, Us, Ws, Ts, n0 = [], [], [], [], [], 0; Ul = U.tolist()
+    for s, sg in (("L", 1.0), ("R", -1.0)):
+        vid, fidx, P, under, dring = sides[s]; cut = cuts[s]; under = under.copy()
+        rem = np.full(len(g["P"]), -1); rem[vid] = np.arange(len(vid)); F = [rem[g["faces"][k]] for k in fidx]
+        Eg = np.unique(np.sort(np.concatenate([np.c_[f, np.roll(f, -1)] for f in F]), 1), axis=0)
+        Nv = np.zeros_like(P)                                  # our piece's normals (faces as fans)
+        for f in F:
+            for a in range(1, len(f) - 1):
+                nrm = np.cross(P[f[a]] - P[f[0]], P[f[a + 1]] - P[f[0]]); Nv[f[[0, a, a + 1]]] += nrm
+        Nv /= np.maximum(np.linalg.norm(Nv, axis=1, keepdims=True), 1e-12) * sg   # mirrored faces wind the other way
+        region = cut["cut"] | cut["near"]; T = tri[region[tri].any(1)]; kept = (~cut["gone"][T]).all(1)
+        bvh = BVHTree.FromPolygons(Ul, T.tolist())
+        seal = np.clip(1 - dring / GRAFT["seal"], 0, 1)
+        tgt = P.copy(); pull = np.zeros(len(P)); free = np.maximum((1 - pit(P, sg)) * (1 - np.clip(g["hw"][vid], 0, 1)), seal)
+        for i in range(len(P)):                     # one nearest face: kept (lie under it) or cut away (be drawn onto it)
+            co, n, f, d = bvh.find_nearest(Vector(P[i]))
+            if co is None: continue
+            co, n = np.array(co), np.array(n); agree = n @ Nv[i]
+            if kept[f] and (under[i] or (d < GRAFT["snap"] and agree > 0.3)):
+                under[i] = True; tgt[i] = co - n * GRAFT["depth"]; pull[i] = 1.0
+            elif not kept[f] and ((d < GRAFT["conform"] and agree > GRAFT["agree"]) or (seal[i] > 0 and d < GRAFT["seal"] and agree > 0)):
+                tgt[i] = co - n * GRAFT["depth"]; pull[i] = free[i]
+        pull = _smooth(pull, Eg, GRAFT["smooth"], fixed=under)
+        P = P + pull[:, None] * (tgt - P)
+        Wo = np.zeros((len(P), len(allnames)), np.float32)
+        for j, n in enumerate(g["order"]):
+            Wo[:, cix[n if s == "L" else _mirror_name(n)]] += g["W"][vid, j]
+        b = _smooth(under.astype(float), Eg, 4, fixed=under)
+        Wh = np.zeros_like(Wo)
+        for i in np.nonzero(b > 0)[0]: Wh[i, :len(names)] = Wv[keep[kk.find(P[i])[1]]]
+        Wo = b[:, None] * Wh + (1 - b[:, None]) * Wo; Wo /= np.maximum(Wo.sum(1, keepdims=True), 1e-9)
+        hw = np.clip(g["hw"][vid], 0, 1)[:, None]; tone = np.ones((len(P), 4), np.float32)
+        tone[:, :3] = (1 - hw) * t_arm + hw * t_hand
+        Ps.append(P); Ws.append(Wo); Ts.append(tone)
+        Fs += [list(f + n0) if s == "L" else list((f + n0)[::-1]) for f in F]
+        Us += [g["uvs"][k] if s == "L" else g["uvs"][k][::-1] for k in fidx]; n0 += len(P)
+    P = np.concatenate(Ps); Wg = np.concatenate(Ws); tone = np.concatenate(Ts)
+    # near its border, the cut where the graft does not lie under (or just over) it stays, the model's own skin; along
+    # the border (`armzone`) the model turns transparent where the graft lies behind it (`armring`)
+    bg = BVHTree.FromPolygons(P.tolist(), [[int(v) for v in f] for f in Fs])
+    Nn = np.empty(len(V) * 3); me.vertices.foreach_get("normal", Nn); Nn = Nn.reshape(-1, 3)
+    def behind(i, ahead, depth=GRAFT["behind"]):
+        n = Vector(Nn[i]); return bg.ray_cast(Vector(V[i]) + n * ahead, -n, depth + ahead)[0] is not None
+    cut_all = cuts["L"]["cut"] | cuts["R"]["cut"]
+    bare = np.zeros(len(U), bool)
+    pits = (pit(U, 1) > 0) | (pit(U, -1) > 0)                 # not in the armpits: kept there, it was stretched
+    for u in np.nonzero(_grow(adj, ~cut_all, cut_all, GRAFT["check"]) & gone & ~pits)[0]:
+        bare[u] = not behind(first[u], GRAFT["hide"], GRAFT["under"])
+    gone &= ~bare; zone = (ring | bare)[inv]
+    seen = np.zeros(len(V), np.float32)
+    for i in np.nonzero(zone)[0]: seen[i] = behind(i, GRAFT["ahead"])
+    grp = ob.vertex_groups.new(name="ArmCut"); grp.add(np.nonzero(gone[inv])[0].tolist(), 1.0, "REPLACE")
+    m = ob.modifiers.new("ArmCut", "MASK"); m.vertex_group = "ArmCut"; m.invert_vertex_group = True   # (the group first)
+    me.attributes.new("armzone", "FLOAT", "POINT").data.foreach_set("value", zone.astype(np.float32))
+    me.attributes.new("armring", "FLOAT", "POINT").data.foreach_set("value", seen)
+    near_cut = _grow(adj, cut_all, ~cut_all, BACK_HOPS)[inv].astype(np.float32)
+    me.attributes.new("armback", "FLOAT", "POINT").data.foreach_set("value", near_cut)
+    _alpha(ob.active_material)
+    log("arms: border verts %d (kept for want of the graft %d), clear %d" % (int(zone.sum()), int(bare[inv].sum()), int(seen.sum())))
+    mesh = bpy.data.meshes.new(NAME); mesh.from_pydata(P.tolist(), [], Fs); mesh.update()
+    mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", np.concatenate(Us).ravel())
+    mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), bool)); mesh.materials.append(amat)
+    mesh.color_attributes.new("armtone", "FLOAT_COLOR", "POINT").data.foreach_set("color", tone.ravel())
+    oa = bpy.data.objects.new(NAME, mesh); bpy.context.scene.collection.objects.link(oa)
+    oa.parent = r; oa.matrix_parent_inverse = r.matrix_world.inverted()
+    fm._write_groups(oa, Wg, allnames)
+    oa.modifiers.new("Armature", "ARMATURE").object = r
+    sub = oa.modifiers.new("Sub", "SUBSURF"); sub.levels = 0; sub.render_levels = 2
+    log("arms: graft verts %d, model verts cut %d, ring %d" % (len(P), int(gone[inv].sum()), int(ring[inv].sum())))
+    return oa
+
+def mask(low):
+    """The low copy without the model's arms (it has their group from the model); call before its Armature."""
+    if "ArmCut" not in low.vertex_groups: return
+    m = low.modifiers.new("ArmCut", "MASK"); m.vertex_group = "ArmCut"; m.invert_vertex_group = True

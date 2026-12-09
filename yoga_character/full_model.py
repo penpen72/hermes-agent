@@ -13,8 +13,9 @@ build():
 3. The rig is posed like the model (`_pose_like`: arms down, palms in, feet turned out, fingers relaxed), and every bone's
    posed frame is moved onto the model (`_new_frames`): chain bones re-aimed between the joints, hand/foot/head bones by
    their similarity, the torso by an affine map (hips and shoulders), neck/clavicles/pelvis blended between them.
-   The hands are MakeHuman's (full_hands.py): the model's four fingers are one fused block that no finger bones can
-   bend; our hand, posed like the model and sized to its wrist, replaces it from the wrist on, with its own bones.
+   The arms are MakeHuman's (full_arms.py): the model's arms are fused to its sides from the armpit down and its four
+   fingers are one block; ours, posed like the model, its hand sized to the model's wrist, replace them from the bra's
+   edges out, with their own bones.
 4. Weights (`_transfer`): our body in that pose, corrected by the same per-bone maps, lies on the model (a proxy); every
    model vertex takes the MakeHuman weights of the nearest proxy point whose normal agrees (so the inside of the arm does
    not take the torso's). Hair (brown texels above the shoulders, or anything well off the body there) follows the head;
@@ -113,7 +114,7 @@ def restore_old_rest():
     for n in ("Body", "Leggings", "HairTie", "Ponytail"):
         o = bpy.data.objects.get(n)
         if o is not None: o.hide_viewport = False
-    for n in (NAME, NAME + "Hands"):
+    for n in (NAME, NAME + "Arms", NAME + "Hands"):
         h = bpy.data.objects.get(n)
         if h is not None: h.hide_render = h.hide_viewport = True
     r["model"] = "assembled"; _reload_pose()
@@ -754,8 +755,8 @@ def _make_low(ob):
     me = bpy.data.meshes.new_from_object(low.evaluated_get(bpy.context.evaluated_depsgraph_get()))
     old_me = low.data; low.data = me; me.name = NAME + "Low"; bpy.data.meshes.remove(old_me)
     low.modifiers.remove(dec)
-    import full_hands
-    full_hands.mask(low)
+    import full_arms
+    full_arms.mask(low)
     mod = low.modifiers.new("Armature", "ARMATURE"); mod.object = ob.modifiers["Armature"].object
     low.hide_render = True
     return low
@@ -780,7 +781,7 @@ def build(log=print):
     _save(c)
     ob = import_model(); ob.hide_render = False
     Mmp = _place(ob, c); _save(c)
-    _paint_pits(ob, _paint_racerback(ob, log), log)
+    zb = _paint_racerback(ob, log); ob["band_top"] = float(zb); _paint_pits(ob, zb, log)
     V = _co(ob.data); Vn = np.empty(len(ob.data.vertices) * 3); ob.data.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
     T = _targets(c, Mmp, V)
     log("targets", {k: [round(x, 3) for x in v] for k, v in T.items() if k[:-1] in JOINT_BONE})
@@ -812,9 +813,9 @@ def build(log=print):
     Sn = np.array([abs(T["shL"].x - T["shR"].x) / 2, (T["shL"].y + T["shR"].y) / 2, (T["shL"].z + T["shR"].z) / 2])
     new, fmap = _new_frames(r, F, T, Th, Tf, Thd, Hn, Sn)
     X = _proxy(Xp, W, order, fmap)
-    import importlib, full_hands
-    importlib.reload(full_hands)
-    graft = full_hands.prepare(ob, r, new, X, W, order, tris, log); hands = graft["hands"]
+    import importlib, full_arms
+    importlib.reload(full_arms)
+    graft = full_arms.prepare(ob, r, new, X, W, order, tris, log); hands = graft["hands"]
     head_bones = _group(r, "head")
     hh, ht = new["head"][0], new["head"][1]
     ctx = {"neck_z": Sn[2], "neck_y": hh.y, "waist_z": float(Hn[2] + 0.18), "chin_z": float((Mmp[9][2] + Mmp[10][2]) / 2 - 0.045),
@@ -842,7 +843,7 @@ def build(log=print):
     _write_groups(ob, Wv, names)
     for m in list(ob.modifiers): ob.modifiers.remove(m)
     ob.parent = r; ob.matrix_parent_inverse = r.matrix_world.inverted()
-    full_hands.finish(ob, r, graft, Wv, names, log)          # the model's hands masked, MakeHuman's on their place
+    full_arms.finish(ob, r, graft, Wv, names, log)           # the model's arms masked, MakeHuman's in their place
     mod = ob.modifiers.new("Armature", "ARMATURE"); mod.object = r
     mod.use_deform_preserve_volume = False   # dual quaternions ballooned the shoulders into spheres with the arms up
     _make_low(ob)
