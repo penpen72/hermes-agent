@@ -54,7 +54,7 @@ PIT_SMOOTH = 80             # extra smoothing passes in the armpit folds (ctx["p
 PIT = ((0.035, 0.0, 0.11), (0.05, 0.08, 0.10))   # armpit ellipsoid: centre offset in from/below the shoulder joint, radii
 BRA_TEXEL = (1.02, 0.15, 0.25)   # bra texel: blue over green by this factor, saturation and value above
 BRA_SOFT = 20               # smoothing passes over the bra texel mask (its edge is jagged at the texture's scale) ...
-BRA_EDGE = (0.1, 0.4)       # ... and the ramp on it: the torso-only zone reaches ~1 cm past the bra's edge, so a raised
+BRA_EDGE = (0.04, 0.3)      # ... and the ramp on it: the torso-only zone reaches ~1.5 cm past the bra's edge, so a raised
                             # arm stretches plain armpit skin (stretched, the jagged rose-to-skin edge streaked)
 CROTCH_MID = 0.004         # m: off the midline, a vertex takes no weight from the other leg
 GROIN = ((0.03, 0.0, 0.07), (0.07, 0.10, 0.08))  # groin ellipsoid: centre offset in from/below the hip joint, radii
@@ -227,7 +227,41 @@ def _place(ob, c):
     return M * s + t
 
 
-# ------------------------------------------------------------------ 1b. the bra's back
+# ------------------------------------------------------------------ 1b. the texture: the bra's back, the armpits
+def _texture(ob):
+    """The model's texture and what painting it needs: pixels (h, w, 4), rest vertices, normals, per-face vertices and
+    UVs, and each vertex's texel colour."""
+    me = ob.data; img = next(n.image for n in ob.active_material.node_tree.nodes if n.type == "TEX_IMAGE")
+    w, h = img.size; px = np.empty(w * h * 4, np.float32); img.pixels.foreach_get(px); px = px.reshape(h, w, 4)
+    V = _co(me); Nn = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("normal", Nn); Nn = Nn.reshape(-1, 3)
+    uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 3, 2)
+    lv = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", lv); lv = lv.reshape(-1, 3)
+    vuv = np.zeros((len(V), 2)); vuv[lv.ravel()] = uv.reshape(-1, 2)
+    c = px[np.clip((vuv[:, 1] * h).astype(int), 0, h - 1), np.clip((vuv[:, 0] * w).astype(int), 0, w - 1), :3]
+    return img, px, V, Nn, lv, uv, c
+
+def _labels(c):
+    """Per texel colour (n, 3): bra (dusty rose: blue over green) and skin (green over blue) masks."""
+    mx = c.max(1); sat = (mx - c.min(1)) / np.maximum(mx, 1e-6)
+    bra = (c[:, 0] > c[:, 1]) & (c[:, 2] > c[:, 1] * BRA_TEXEL[0]) & (sat > BRA_TEXEL[1]) & (mx > BRA_TEXEL[2])
+    return bra, (c[:, 0] > c[:, 1]) & (c[:, 1] > c[:, 2]) & (mx > 0.45) & ~bra
+
+def _face_texels(faces, V, lv, uv, w, h):
+    """Rasterise faces in UV space: per face, the face, the texels it covers (x, y indices) and their points on the
+    mesh."""
+    for f in faces:
+        X = V[lv[f]]; T = uv[f] * np.array([w, h])
+        x0, y0 = np.floor(T.min(0)).astype(int); x1, y1 = np.ceil(T.max(0)).astype(int)
+        gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5); G = np.c_[gx.ravel(), gy.ravel()]
+        v0, v1 = T[1] - T[0], T[2] - T[0]; den = v0[0] * v1[1] - v0[1] * v1[0]
+        if abs(den) < 1e-12: continue
+        q = G - T[0]; b1 = (q[:, 0] * v1[1] - q[:, 1] * v1[0]) / den; b2 = (v0[0] * q[:, 1] - v0[1] * q[:, 0]) / den
+        ok = (b1 >= -0.02) & (b2 >= -0.02) & (b1 + b2 <= 1.02)
+        if not ok.any(): continue
+        bb = np.c_[1 - b1[ok] - b2[ok], b1[ok], b2[ok]]
+        yield f, np.clip(G[ok, 0].astype(int), 0, w - 1), np.clip(G[ok, 1].astype(int), 0, h - 1), bb @ X
+
+
 RACERBACK = dict(strap=0.013, column=0.018, junction=0.40, feather=0.0008, into=0.03)
 # m: the straps' and the centre column's half widths; junction: where the straps meet, as a share of the way from the
 # band's top up to the shoulder patches' tips; feather: the edge's soft width; into: the straps run on this far past
@@ -237,16 +271,8 @@ def _paint_racerback(ob, log=print):
     """The model's bra has no back above its band: the shoulder straps stop at two patches on the shoulders (seen from
     behind, a strapless band with epaulettes). Painted into its texture: a racerback, two straps from the patches meeting
     between the shoulder blades and one strap down to the band, in the band's rose, shaded like the skin it covers."""
-    me = ob.data; img = next(n.image for n in ob.active_material.node_tree.nodes if n.type == "TEX_IMAGE")
-    w, h = img.size; px = np.empty(w * h * 4, np.float32); img.pixels.foreach_get(px); px = px.reshape(h, w, 4)
-    V = _co(me); Nn = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("normal", Nn); Nn = Nn.reshape(-1, 3)
-    uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 3, 2)
-    lv = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", lv); lv = lv.reshape(-1, 3)
-    vuv = np.zeros((len(V), 2)); vuv[lv.ravel()] = uv.reshape(-1, 2)
-    c = px[np.clip((vuv[:, 1] * h).astype(int), 0, h - 1), np.clip((vuv[:, 0] * w).astype(int), 0, w - 1), :3]
-    mx = c.max(1); sat = (mx - c.min(1)) / np.maximum(mx, 1e-6)
-    bra = (c[:, 0] > c[:, 1]) & (c[:, 2] > c[:, 1] * BRA_TEXEL[0]) & (sat > BRA_TEXEL[1]) & (mx > BRA_TEXEL[2])
-    skin = (c[:, 0] > c[:, 1]) & (c[:, 1] > c[:, 2]) & (mx > 0.45) & ~bra
+    img, px, V, Nn, lv, uv, c = _texture(ob); h, w = px.shape[:2]
+    bra, skin = _labels(c)
     back = (Nn[:, 1] > 0.3) & (V[:, 1] > 0.01) & (V[:, 2] > 1.0) & (V[:, 2] < 1.45)
     mid = back & (np.abs(V[:, 0]) < 0.05); zb = 1.15
     while zb < 1.35 and bra[mid & (np.abs(V[:, 2] - zb) < 0.0025)].mean() > 0.5: zb += 0.005   # the band's top edge
@@ -270,19 +296,9 @@ def _paint_racerback(ob, log=print):
     fz = np.nonzero(back[lv].all(1) & (V[lv][:, :, 2].min(1) > zb - 0.03) & (V[lv][:, :, 2].max(1) < zt + 0.02)
                     & (np.abs(V[lv][:, :, 0]).max(1) < 0.12))[0]
     painted = 0
-    for f in fz:
-        X = V[lv[f]]; T = uv[f] * np.array([w, h])
-        x0, y0 = np.floor(T.min(0)).astype(int); x1, y1 = np.ceil(T.max(0)).astype(int)
-        gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5); G = np.c_[gx.ravel(), gy.ravel()]
-        v0, v1 = T[1] - T[0], T[2] - T[0]; den = v0[0] * v1[1] - v0[1] * v1[0]
-        if abs(den) < 1e-12: continue
-        q = G - T[0]; b1 = (q[:, 0] * v1[1] - q[:, 1] * v1[0]) / den; b2 = (v0[0] * q[:, 1] - v0[1] * q[:, 0]) / den
-        ok = (b1 >= -0.02) & (b2 >= -0.02) & (b1 + b2 <= 1.02)
-        if not ok.any(): continue
-        bb = np.c_[1 - b1[ok] - b2[ok], b1[ok], b2[ok]]; P = bb @ X
+    for _, ix, iy, P in _face_texels(fz, V, lv, uv, w, h):
         cov = mask(P[:, [0, 2]])
         if not (cov > 0).any(): continue
-        ix = np.clip(G[ok, 0].astype(int), 0, w - 1); iy = np.clip(G[ok, 1].astype(int), 0, h - 1)
         old = px[iy, ix, :3]; shade = np.clip(old.sum(1) / lum_skin, 0.75, 1.15)
         o_mx = old.max(1); o_sat = (o_mx - old.min(1)) / np.maximum(o_mx, 1e-6)
         cov = cov * ~((old[:, 2] > old[:, 1] * BRA_TEXEL[0]) & (o_sat > BRA_TEXEL[1]))   # the patches stay as they are
@@ -291,6 +307,68 @@ def _paint_racerback(ob, log=print):
     img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
     log("racerback", {"band_top": round(zb, 3), "junction": round(float(zc), 3), "tips": {k: np.round(v, 3).tolist() for k, v in tips.items()},
                       "texels": painted})
+    return zb
+
+
+PIT_PAINT = dict(x=(0.085, 0.14), y=(-0.10, 0.07), z=(1.14, 1.41), nx=0.35, cut=1.26, back=0.06, feather=0.008,
+                 pit=((0.12, -0.01, 1.29), (0.04, 0.07, 0.11), 0.25), mirror=((0.11, -0.03, 1.28), (0.07, 0.11, 0.15), 0.25))
+# the torso's side under each arm (m, model at rest; nx: the normal's sideways share): its skin texels are repainted,
+# the bra's below `cut` (dropping to the band's top over `back` behind the side) and clean skin above; `pit`: the fold
+# between arm and torso (centre, radii, soft share of the radius), where raised arms stretch the skin, is plain skin;
+# `mirror`: around the right armpit the texture is the left's, mirrored (the right bra's armhole edge is ragged)
+
+def _paint_pits(ob, zb, log=print):
+    """Under the hanging arms the texture was never seen: the torso's side is skin with dark crease lines, the bra's
+    side panel stops ~12 cm below the armpit, ragged. Raised arms (tree, triangle, downward dog) bared it: a streaked
+    hole in the bra. Repainted: the bra's side panel up to an armhole ~6 cm below the armpit, plain skin above it."""
+    img, px, V, Nn, lv, uv, c = _texture(ob); h, w = px.shape[:2]
+    bra, skin = _labels(c); P = PIT_PAINT; fe = P["feather"]
+    ramp = lambda t: np.clip(t / fe + 0.5, 0, 1)
+    def inside(Q, sg):                              # Q (n, 3) -> 0..1, the zone with soft edges
+        x = sg * Q[:, 0]
+        return (ramp(x - P["x"][0]) * ramp(P["x"][1] - x) * ramp(Q[:, 1] - P["y"][0]) * ramp(P["y"][1] - Q[:, 1])
+                * ramp(Q[:, 2] - P["z"][0]) * ramp(P["z"][1] - Q[:, 2]))
+    def cut(Q): return P["cut"] - np.clip(Q[:, 1] / P["back"], 0, 1) * (P["cut"] - zb)
+    (pc, pr, soft) = P["pit"]
+    def fold(Q, sg):                                # the armpit's fold: 1 inside, 0 outside the ellipsoid
+        r = np.linalg.norm((Q - np.array(pc) * [sg, 1, 1]) / pr, axis=1)
+        return np.clip((1 - r) / soft, 0, 1)
+    stats = {}
+    for s, sg in SIDES:
+        side = sg * Nn[:, 0] > P["nx"]
+        zone = (inside(V, sg) > 0) & side
+        cb = np.median(c[bra & zone & (V[:, 2] < P["cut"] - 0.02)], 0)
+        cs = np.median(c[skin & zone & (V[:, 2] > P["cut"])], 0)
+        fz = np.nonzero((zone | (fold(V, sg) > 0))[lv].any(1))[0]; n = 0
+        for f, ix, iy, Q in _face_texels(fz, V, lv, uv, w, h):
+            k1 = inside(Q, sg) * side[lv[f]].all(); k2 = fold(Q, sg)
+            if not ((k1 > 0) | (k2 > 0)).any(): continue
+            old = px[iy, ix, :3]; ob_, _ = _labels(old)
+            b = np.clip((cut(Q) - Q[:, 2]) / fe + 0.5, 0, 1) * (k1 > 0)  # 1: the side panel's bra
+            new = cb[None, :] * b[:, None] + cs[None, :] * (1 - b[:, None])
+            k = np.maximum(k1 * ~ob_, k2)                # outside the fold the bra that is there stays; in it, bra
+            px[iy, ix, :3] = old * (1 - k[:, None]) + new * k[:, None]; n += int((k > 0).sum())   # smears go too
+        stats[s] = {"faces": len(fz), "texels": n, "bra": np.round(cb, 3).tolist(), "skin": np.round(cs, 3).tolist()}
+    # the right armpit from the left one: the model is mirror-symmetric (0.8 mm), its texture is not
+    from mathutils.bvhtree import BVHTree
+    bvh = BVHTree.FromPolygons(V.tolist(), lv.tolist()); (mc, mr, soft) = P["mirror"]
+    def near(Q): return np.clip((1 - np.linalg.norm((Q - np.array(mc) * [-1, 1, 1]) / mr, axis=1)) / soft, 0, 1)
+    fr = np.nonzero((near(V) > 0)[lv].any(1))[0]; n = 0
+    for f, ix, iy, Q in _face_texels(fr, V, lv, uv, w, h):
+        k = near(Q)
+        if not (k > 0).any(): continue
+        src = np.empty((len(Q), 2))
+        for i, q in enumerate(Q * [-1, 1, 1]):
+            loc, _, g, _ = bvh.find_nearest(q)
+            A, B, Cc = V[lv[g]]; v0, v1, v2 = B - A, Cc - A, np.array(loc) - A
+            d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1; den = d00 * d11 - d01 * d01
+            b1 = (d11 * d20 - d01 * d21) / den; b2 = (d00 * d21 - d01 * d20) / den
+            src[i] = (1 - b1 - b2) * uv[g, 0] + b1 * uv[g, 1] + b2 * uv[g, 2]
+        sx = np.clip((src[:, 0] * w).astype(int), 0, w - 1); sy = np.clip((src[:, 1] * h).astype(int), 0, h - 1)
+        px[iy, ix, :3] = px[iy, ix, :3] * (1 - k[:, None]) + px[sy, sx, :3] * k[:, None]; n += int((k > 0).sum())
+    stats["mirrored"] = n
+    img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
+    log("pits", stats)
 
 
 # ------------------------------------------------------------------ 2. joint targets
@@ -702,7 +780,7 @@ def build(log=print):
     _save(c)
     ob = import_model(); ob.hide_render = False
     Mmp = _place(ob, c); _save(c)
-    _paint_racerback(ob, log)
+    _paint_pits(ob, _paint_racerback(ob, log), log)
     V = _co(ob.data); Vn = np.empty(len(ob.data.vertices) * 3); ob.data.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
     T = _targets(c, Mmp, V)
     log("targets", {k: [round(x, 3) for x in v] for k, v in T.items() if k[:-1] in JOINT_BONE})
