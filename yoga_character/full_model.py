@@ -4,7 +4,8 @@ about 525k triangles and one 4K texture, no skeleton), skinned to the MakeHuman 
 
 build():
 1. Import, scale and place it (`_place`): uniform scale from MediaPipe Pose's eyes-to-ankles height on both characters
-   (front and side orthographic renders), feet on the floor, hips over ours.
+   (front and side orthographic renders), feet on the floor, hips over ours. A racerback is painted into the texture
+   (`_paint_racerback`: the model's bra has no back above its band).
 2. Joints (`_targets`): MediaPipe on the model plus, per joint, the offset between our rig's bone and MediaPipe's landmark on
    our own character (on ours, MediaPipe's knee is 4 cm above the rig's knee). Knees, ankles, elbows and wrists are then
    centred in the limb's cross-section. Hands and feet: ICP (with scale) of our posed hand/foot onto the model's
@@ -12,15 +13,17 @@ build():
 3. The rig is posed like the model (`_pose_like`: arms down, palms in, feet turned out, fingers relaxed), and every bone's
    posed frame is moved onto the model (`_new_frames`): chain bones re-aimed between the joints, hand/foot/head bones by
    their similarity, the torso by an affine map (hips and shoulders), neck/clavicles/pelvis blended between them.
+   The finger bones are then refitted to the model's fingers (`_refit_fingers`).
 4. Weights (`_transfer`): our body in that pose, corrected by the same per-bone maps, lies on the model (a proxy); every
    model vertex takes the MakeHuman weights of the nearest proxy point whose normal agrees (so the inside of the arm does
    not take the torso's). Hair (brown texels above the shoulders, or anything well off the body there) follows the head;
-   face bones are merged into the head (the face is sculpted with its expression). Smoothed over the model's surface.
+   face bones are merged into the head (the face is sculpted with its expression). The hand's share is split over its
+   bones by distance (`_hand_weights`); the bra takes no arm weight. Smoothed over the model's surface.
 5. The rig's rest pose becomes the model's own pose (edit bones := the new frames), so the model is undeformed at rest.
    The old rest is kept (ai_ref/full_fit.json and the text block `old_rest.json`); restore_old_rest() brings it back.
 
-mhpose's poses work unchanged on the new rest (IK targets and world directions); relax_hands() curls relative to the
-model's own relaxed fingers (`REST_CURL`).
+mhpose's poses work unchanged on the new rest (IK targets and world directions); relax_hands() curls finger joints to
+absolute angles, taking off each joint's rest flexion (`_rest_flex`, the rig's "rest_flex").
 """
 import bpy, bmesh, json, math, os
 import numpy as np
@@ -47,11 +50,14 @@ SMOOTH = 4                  # weight smoothing passes over the model's surface (
 MAX_INFL = 6
 PIT_SMOOTH = 80             # extra smoothing passes in the armpit folds (ctx["pits"]: ellipsoids below the shoulders)
 PIT = ((0.035, 0.0, 0.11), (0.05, 0.08, 0.10))   # armpit ellipsoid: centre offset in from/below the shoulder joint, radii
+BRA_TEXEL = (1.02, 0.15, 0.25)   # bra texel: blue over green by this factor, saturation and value above
+BRA_SOFT = 6                # smoothing passes over the bra texel mask (its edge is jagged at the texture's scale)
 CROTCH_MID = 0.004         # m: off the midline, a vertex takes no weight from the other leg
 GROIN = ((0.03, 0.0, 0.07), (0.07, 0.10, 0.08))  # groin ellipsoid: centre offset in from/below the hip joint, radii
-PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.6, 0.9, 1.0), margin=0.035)
+PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.6, 0.9, 1.0), margin=0.035, soft=0.08)
 # ponytail: hair this far behind the skull centre (m, blend) is the ponytail; `keep`: how much each bone keeps the
-# direction it hangs in at rest (0 = carried by the head, 1 = keeps its world direction); `margin`: off the body
+# direction it hangs in at rest (0 = carried by the head, 1 = keeps its world direction); `margin`: off the body;
+# `soft`: within this of the floor a bone bends away from the body
 REST_CURL = 1.0             # the rest fingers are relax_hands(REST_CURL) fingers (the hand was fitted in that pose)
 
 
@@ -214,6 +220,72 @@ def _place(ob, c):
     ob.data.transform(Matrix.Translation(Vector(t)) @ Matrix.Scale(s, 4)); ob.data.update()
     c["place"] = {"scale": float(s), "t": t.tolist()}
     return M * s + t
+
+
+# ------------------------------------------------------------------ 1b. the bra's back
+RACERBACK = dict(strap=0.013, column=0.018, junction=0.40, feather=0.0008, into=0.03)
+# m: the straps' and the centre column's half widths; junction: where the straps meet, as a share of the way from the
+# band's top up to the shoulder patches' tips; feather: the edge's soft width; into: the straps run on this far past
+# the patches' tips
+
+def _paint_racerback(ob, log=print):
+    """The model's bra has no back above its band: the shoulder straps stop at two patches on the shoulders (seen from
+    behind, a strapless band with epaulettes). Painted into its texture: a racerback, two straps from the patches meeting
+    between the shoulder blades and one strap down to the band, in the band's rose, shaded like the skin it covers."""
+    me = ob.data; img = next(n.image for n in ob.active_material.node_tree.nodes if n.type == "TEX_IMAGE")
+    w, h = img.size; px = np.empty(w * h * 4, np.float32); img.pixels.foreach_get(px); px = px.reshape(h, w, 4)
+    V = _co(me); Nn = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("normal", Nn); Nn = Nn.reshape(-1, 3)
+    uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 3, 2)
+    lv = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", lv); lv = lv.reshape(-1, 3)
+    vuv = np.zeros((len(V), 2)); vuv[lv.ravel()] = uv.reshape(-1, 2)
+    c = px[np.clip((vuv[:, 1] * h).astype(int), 0, h - 1), np.clip((vuv[:, 0] * w).astype(int), 0, w - 1), :3]
+    mx = c.max(1); sat = (mx - c.min(1)) / np.maximum(mx, 1e-6)
+    bra = (c[:, 0] > c[:, 1]) & (c[:, 2] > c[:, 1] * BRA_TEXEL[0]) & (sat > BRA_TEXEL[1]) & (mx > BRA_TEXEL[2])
+    skin = (c[:, 0] > c[:, 1]) & (c[:, 1] > c[:, 2]) & (mx > 0.45) & ~bra
+    back = (Nn[:, 1] > 0.3) & (V[:, 1] > 0.01) & (V[:, 2] > 1.0) & (V[:, 2] < 1.45)
+    mid = back & (np.abs(V[:, 0]) < 0.05); zb = 1.15
+    while zb < 1.35 and bra[mid & (np.abs(V[:, 2] - zb) < 0.0025)].mean() > 0.5: zb += 0.005   # the band's top edge
+    col = c[bra & mid & (V[:, 2] > zb - 0.06) & (V[:, 2] < zb - 0.01)].mean(0)
+    tips = {}
+    for sg in (1, -1):
+        m = bra & back & (sg * V[:, 0] > 0.03) & (V[:, 2] > zb + 0.08)
+        lo = np.argsort(V[m, 2])[:20]; tips[sg] = V[m][lo].mean(0)
+    zt = (tips[1][2] + tips[-1][2]) / 2; zc = zb + RACERBACK["junction"] * (zt - zb)
+    C = np.array([0.0, zc]); B = np.array([0.0, zb - 0.01]); segs = [(C, B, RACERBACK["column"])]
+    for sg in (1, -1):                            # each strap runs on into its patch (not painted over): no round end
+        A = np.array([tips[sg][0], tips[sg][2]]); A = A + (A - C) / np.linalg.norm(A - C) * RACERBACK["into"]
+        segs.append((A, C, RACERBACK["strap"]))
+    lum_skin = float(np.median(c[skin & back & (V[:, 2] > zb) & (V[:, 2] < zt)].sum(1)))
+    def mask(Q):                                  # Q (n, 2): x, z seen from behind -> coverage 0..1
+        inside = np.full(len(Q), -1e9)
+        for a, b, r in segs:
+            d = b - a; u = np.clip(((Q - a) @ d) / (d @ d), 0, 1); dist = np.linalg.norm(Q - (a + u[:, None] * d), axis=1)
+            inside = np.maximum(inside, r - dist)
+        return np.clip(inside / RACERBACK["feather"] + 0.5, 0, 1)
+    fz = np.nonzero(back[lv].all(1) & (V[lv][:, :, 2].min(1) > zb - 0.03) & (V[lv][:, :, 2].max(1) < zt + 0.02)
+                    & (np.abs(V[lv][:, :, 0]).max(1) < 0.12))[0]
+    painted = 0
+    for f in fz:
+        X = V[lv[f]]; T = uv[f] * np.array([w, h])
+        x0, y0 = np.floor(T.min(0)).astype(int); x1, y1 = np.ceil(T.max(0)).astype(int)
+        gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5); G = np.c_[gx.ravel(), gy.ravel()]
+        v0, v1 = T[1] - T[0], T[2] - T[0]; den = v0[0] * v1[1] - v0[1] * v1[0]
+        if abs(den) < 1e-12: continue
+        q = G - T[0]; b1 = (q[:, 0] * v1[1] - q[:, 1] * v1[0]) / den; b2 = (v0[0] * q[:, 1] - v0[1] * q[:, 0]) / den
+        ok = (b1 >= -0.02) & (b2 >= -0.02) & (b1 + b2 <= 1.02)
+        if not ok.any(): continue
+        bb = np.c_[1 - b1[ok] - b2[ok], b1[ok], b2[ok]]; P = bb @ X
+        cov = mask(P[:, [0, 2]])
+        if not (cov > 0).any(): continue
+        ix = np.clip(G[ok, 0].astype(int), 0, w - 1); iy = np.clip(G[ok, 1].astype(int), 0, h - 1)
+        old = px[iy, ix, :3]; shade = np.clip(old.sum(1) / lum_skin, 0.75, 1.15)
+        o_mx = old.max(1); o_sat = (o_mx - old.min(1)) / np.maximum(o_mx, 1e-6)
+        cov = cov * ~((old[:, 2] > old[:, 1] * BRA_TEXEL[0]) & (o_sat > BRA_TEXEL[1]))   # the patches stay as they are
+        new = col[None, :] * shade[:, None]
+        px[iy, ix, :3] = old * (1 - cov[:, None]) + new * cov[:, None]; painted += int((cov > 0).sum())
+    img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
+    log("racerback", {"band_top": round(zb, 3), "junction": round(float(zc), 3), "tips": {k: np.round(v, 3).tolist() for k, v in tips.items()},
+                      "texels": painted})
 
 
 # ------------------------------------------------------------------ 2. joint targets
@@ -435,6 +507,18 @@ def _hair_texels(ob, idx):
     r_, g, b = c[:, 0], c[:, 1], c[:, 2]; mx = c.max(1); sat = (mx - c.min(1)) / np.maximum(mx, 1e-6)
     return (mx < HAIR_TEXEL[0]) & (sat > HAIR_TEXEL[1]) & (r_ > g) & (g > b * HAIR_TEXEL[2])
 
+def _bra_texels(ob, idx):
+    """Per vertex (of `idx`): is the texel under it the bra's dusty rose? (red over green, blue over green: skin has
+    green over blue)"""
+    me = ob.data; img = next(n.image for n in ob.active_material.node_tree.nodes if n.type == "TEX_IMAGE")
+    w, h = img.size; px = np.empty(w * h * 4, np.float32); img.pixels.foreach_get(px); px = px.reshape(h, w, 4)
+    uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 2)
+    lv = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", lv)
+    vuv = np.zeros((len(me.vertices), 2)); vuv[lv] = uv
+    q = vuv[idx]; c = px[np.clip((q[:, 1] * h).astype(int), 0, h - 1), np.clip((q[:, 0] * w).astype(int), 0, w - 1), :3]
+    r_, g, b = c[:, 0], c[:, 1], c[:, 2]; mx = c.max(1); sat = (mx - c.min(1)) / np.maximum(mx, 1e-6)
+    return (r_ > g) & (b > g * BRA_TEXEL[0]) & (sat > BRA_TEXEL[1]) & (mx > BRA_TEXEL[2])
+
 def _smooth(Ws, e, deg, passes, f=None, a=0.5):
     """Laplacian passes over the welded surface graph; `f` (per vertex, 0..1) limits where and how much."""
     k = a if f is None else (a * f)[:, None]
@@ -466,6 +550,108 @@ def _ponytail(U, hw, C, neck_z):
         best[m] = dist[m]; sv[m] = acc[i] + u[m] * seg[i]
     return pf, Q, idx, sv, L
 
+# ------------------------------------------------------------------ 4b. fingers
+FINGER_INSET = 0.005        # m: a finger chain ends this far inside the fingertip
+HAND_POW = 12               # hand weights ~ (nearest bone distance / bone distance) ** HAND_POW
+
+def _hand_chain(f, s):
+    names = ["finger1-1", "finger1-2", "finger1-3"] if f == 1 else \
+        ["metacarpal%d" % (f - 1), "finger%d-1" % f, "finger%d-2" % f, "finger%d-3" % f]
+    return [n + "." + s for n in names]
+
+def _seg_dist(X, a, b):
+    d = b - a; u = np.clip(((X - a) @ d) / max(d @ d, 1e-12), 0, 1); return np.linalg.norm(X - (a + u[:, None] * d), axis=1)
+
+def _line_hits(T, o, u):
+    """Signed distances along the line o + t*u at which it crosses the triangles T (n, 3, 3)."""
+    T0, E1, E2 = T[:, 0], T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    h = np.cross(u, E2); a = (E1 * h).sum(1); ok = np.abs(a) > 1e-12; f = np.where(ok, 1 / np.where(ok, a, 1), 0)
+    s = o - T0; uu = f * (s * h).sum(1); q = np.cross(s, E1); vv = f * (q @ u); t = f * (E2 * q).sum(1)
+    return np.sort(t[ok & (uu >= 0) & (vv >= 0) & (uu + vv <= 1)])
+
+def _centre_on(o, u, T, maxw):
+    """o moved along u to the middle of the stretch of solid it is in (or nearest, within 12 mm); None: no such."""
+    t = _line_hits(T, o, u); best = None
+    for a, b in zip(t[:-1], t[1:]):
+        if not 0.004 < b - a < maxw: continue
+        gap = 0.0 if a <= 0 <= b else min(abs(a), abs(b))
+        if best is None or gap < best[0]: best = (gap, a, b)
+    if best is None or best[0] > 0.012: return None
+    return o + u * (best[1] + best[2]) / 2, (best[1], best[2])
+
+def _hand_surface(U, tri, w, fa):
+    """The hand's own vertices (mask over U): reached over the surface from the forearm, so not the thigh it rests by."""
+    import heapq
+    near = (np.linalg.norm(U - w, axis=1) < 0.25) & ((U - w) @ fa > -0.03)
+    t = tri[near[tri].all(1)]; e = np.unique(np.sort(np.r_[t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]], 1), axis=0)
+    L = np.linalg.norm(U[e[:, 0]] - U[e[:, 1]], axis=1); A = {}
+    for (a, b), l in zip(e.tolist(), L.tolist()): A.setdefault(a, []).append((b, l)); A.setdefault(b, []).append((a, l))
+    ax = (U - w) @ fa; rad = np.linalg.norm((U - w) - ax[:, None] * fa, axis=1)
+    seeds = np.nonzero(near & (ax < -0.025) & (rad < 0.045))[0]
+    seen = np.zeros(len(U), bool); h = [(0.0, int(v)) for v in seeds]; heapq.heapify(h)
+    while h:
+        d, v = heapq.heappop(h)
+        if seen[v]: continue
+        seen[v] = True
+        for u_, l in A.get(v, ()):
+            if not seen[u_]: heapq.heappush(h, (d + l, u_))
+    return seen
+
+def _refit_fingers(new, ob, log=print):
+    """Finger bones onto the model's fingers. The hand's similarity fit (`_icp`) left them 2-3 cm short of the
+    fingertips and on the skin's surface: straightened, the mesh fingers bent at the wrong places (claws on the floor in
+    downward dog). Per finger of the left hand: the chain turned and stretched about its root until it ends inside the
+    fingertip (found along its last bone), then each joint centred between back and palm (and between the finger's sides
+    where that stretch of solid is a finger's width). The model is mirror-symmetric (left hand mirrored onto the right:
+    0.8 mm median gap): the right hand takes the left's joints mirrored."""
+    me = ob.data; V = _co(me); first, inv = _weld(V); U = V[first]
+    tri = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", tri); tri = inv[tri.reshape(-1, 3)]
+    w = np.array(new["wrist.L"][0]); fa = np.array(new["lowerarm02.L"][1] - new["lowerarm02.L"][0]); fa /= np.linalg.norm(fa)
+    hand = _hand_surface(U, tri, w, fa); Uh = U[hand]; T = U[tri[hand[tri].all(1)]]
+    out = {}
+    for f in range(1, 6):
+        ch = _hand_chain(f, "L"); P0 = np.array([np.array(new[ch[0]][0])] + [np.array(new[n][1]) for n in ch]); P = P0.copy()
+        d = P[-1] - P[-2]; d /= np.linalg.norm(d); q = Uh - P[-2]; ax = q @ d
+        lat = np.linalg.norm(q - ax[:, None] * d, axis=1); m = (ax > 0) & (ax < 0.045) & (lat < 0.008)
+        if m.any():                                                 # 1. stretched to the fingertip
+            want = Uh[m][np.argmax(ax[m])] - d * FINGER_INSET; a, b = P[-1] - P[0], want - P[0]
+            R = Vector(a).rotation_difference(Vector(b)).to_matrix()
+            P = P[0] + (np.linalg.norm(b) / np.linalg.norm(a)) * (P - P[0]) @ np.array(R).T
+        S = P.copy(); seg = np.diff(P, axis=0); n = sum(np.cross(seg[k], seg[k + 1]) for k in range(len(seg) - 1))
+        n /= np.linalg.norm(n)                                      # the curl plane's normal: the flexion axis
+        for k in range(1, len(P)):                                  # 2. centred
+            d = P[min(k + 1, len(P) - 1)] - P[k - 1]; d /= np.linalg.norm(d); u = np.cross(n, d); u /= np.linalg.norm(u)
+            c = _centre_on(P[k], u, T, 0.035)
+            if c is None: continue
+            P[k] = c[0]; c2 = _centre_on(P[k], n, T, 0.024)
+            if c2 is not None and abs(sum(c2[1])) / 2 < 0.004: P[k] = c2[0]
+        L0 = np.linalg.norm(np.diff(S, axis=0), axis=1)
+        for _ in range(len(P)):                                     # a joint that left its finger goes back
+            l = np.linalg.norm(np.diff(P, axis=0), axis=1); bad = np.abs(l / L0 - 1)
+            if bad.max() <= 0.3: break
+            j = max(1, min(int(np.argmax(bad)) + 1, len(P) - 1)); P[j] = S[j]
+        out[f] = P
+        log("finger %d" % f, "mm moved", np.round(1000 * np.linalg.norm(P - P0, axis=1)).astype(int).tolist(),
+            "lengths", np.round(1000 * np.linalg.norm(np.diff(P, axis=0), axis=1)).astype(int).tolist())
+    for s, sg in SIDES:
+        for f, P in out.items():
+            ch = _hand_chain(f, s); Q = P * np.array([sg, 1, 1])
+            Q[0] = np.array(new[ch[0]][0])
+            for k, b in enumerate(ch):
+                h, t, z = new[b]; R = (t - h).rotation_difference(Vector(Q[k + 1] - Q[k]))
+                new[b] = (Vector(Q[k]), Vector(Q[k + 1]), R @ z)
+    return {s: [(b, np.array(new[b][0]), np.array(new[b][1])) for b in
+                ["wrist." + s] + [n for f in range(1, 6) for n in _hand_chain(f, s)]] for s, _ in SIDES}
+
+def _hand_weights(U, Wm, col, hands):
+    """The hand's share of each vertex (from the proxy) split over the hand's bones by distance to each bone: the nearest
+    bone takes almost all of it, neighbours along a finger share at its joints."""
+    for s, segs in hands.items():
+        cols = [col[n] for n, _, _ in segs]; h = Wm[:, cols].sum(1); sel = np.nonzero(h > 1e-4)[0]
+        D = np.stack([_seg_dist(U[sel], a, b) for _, a, b in segs], 1) + 1e-4
+        w = (D.min(1, keepdims=True) / D) ** HAND_POW; w /= w.sum(1, keepdims=True)
+        Wm[np.ix_(sel, cols)] = (h[sel, None] * w).astype(Wm.dtype)
+
 def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     me = ob.data; V = _co(me); Vn = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
     first, inv = _weld(V); U = V[first]; Un = Vn[first]; nU = len(U)
@@ -488,13 +674,16 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     W = W.copy(); hcol = order.index("head")
     for b in head_bones:                                       # face bones into the head
         if b in order and b != "head": W[:, hcol] += W[:, order.index(b)]; W[:, order.index(b)] = 0
-    live = np.nonzero(W.max(0) > 1e-4)[0]; W = W[:, live]; order = [order[j] for j in live]; hcol = order.index("head")
+    keep = {n for segs in ctx["hands"].values() for n, _, _ in segs}
+    live = np.nonzero((W.max(0) > 1e-4) | np.array([n in keep for n in order]))[0]
+    W = W[:, live]; order = [order[j] for j in live]; hcol = order.index("head")
     Wm = np.zeros((nU, len(order) + PONY["bones"]), np.float32)
     for k in range(3): Wm[:, :len(order)] += W[tris[tri_of, k]] * bar[:, k:k + 1].astype(np.float32)
     order = order + ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
     # each thigh moves only with its own leg: the model's thighs nearly touch at the crotch (1.5-2 cm), so inner-thigh
     # vertices found the other leg's proxy surface and were dragged after it (a fin hanging from the crotch)
     col = {n: j for j, n in enumerate(order)}
+    _hand_weights(U, Wm, col, ctx["hands"])
     for s_, sg in SIDES:
         other = "R" if s_ == "L" else "L"; wrong = sg * U[:, 0] > CROTCH_MID
         for n in ctx["legs"][other]:
@@ -528,13 +717,29 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     if len(m):
         sub = np.zeros(nU, bool); sub[m] = True; es = e[sub[e[:, 0]] | sub[e[:, 1]]]
         Ws = _smooth(Ws, es, np.maximum(np.bincount(es.ravel(), minlength=nU), 1).astype(np.float32), PIT_SMOOTH, f)
+    # the bra stays on the torso: its side panels, beside the armpit, took the arm's weights and stretched up with a
+    # raised arm, the jagged edge between its rose and the armpit's skin (hidden under the arm in the model's texture)
+    # dragged across the ribs as skin showing through the bra
+    zb = np.nonzero((U[:, 2] > ctx["waist_z"]) & (U[:, 2] < ctx["neck_z"] + 0.08))[0]
+    bm = np.zeros(nU, np.float32); bm[zb] = _bra_texels(ob, first[zb])
+    bm = _smooth(bm[:, None], e, deg, BRA_SOFT)[:, 0]; bm = np.clip((bm - 0.35) / 0.3, 0, 1)
+    armc = [j for j, n in enumerate(order) if n.split(".")[0] in ARM + ("wrist",)
+            or n.startswith("finger") or n.startswith("metacarpal")]
+    bi = np.nonzero(bm > 0)[0]
+    if len(bi):
+        a = Ws[np.ix_(bi, armc)].sum(1); rest = np.maximum(1 - a, 0)
+        T_ = Ws[bi].copy(); T_[:, armc] = 0
+        lone = rest < 1e-3; T_[lone, order.index("spine01")] = 1.0; rest[lone] = 1.0
+        T_ /= rest[:, None]
+        Ws[bi] = (1 - bm[bi, None]) * Ws[bi] + bm[bi, None] * T_
     top = np.argsort(-Ws, 1)[:, :MAX_INFL]; keep = np.zeros_like(Ws, bool); np.put_along_axis(keep, top, True, 1)
     Ws = np.where(keep & (Ws > 0.004), Ws, 0); Ws /= np.maximum(Ws.sum(1, keepdims=True), 1e-9)
     return Ws[inv], order, Q, {"verts": nU, "flipped": flipped, "hair": int((hw > 0.5).sum()), "ponytail": int((pf > 0.5).sum()),
                                "ponytail_len_m": round(float(L), 3), "band_verts": int(len(m)),
                                "dist_mm_p50": round(float(np.median(dist)) * 1000, 1),
                                "dist_mm_p50_below_neck": round(float(np.median(dist[U[:, 2] < ctx["neck_z"]])) * 1000, 1),
-                               "zone": int(zone.sum()), "texel_hair": int(hair.sum()), "off": int((off > 0.5).sum())}
+                               "zone": int(zone.sum()), "texel_hair": int(hair.sum()), "off": int((off > 0.5).sum()),
+                               "bra_torso_only": int((bm > 0.5).sum())}
 
 LOW_RATIO = 0.06            # the low copy (posing, framing, ground contact): this share of the triangles
 
@@ -557,6 +762,16 @@ def _make_low(ob):
     low.hide_render = True
     return low
 
+def _rest_flex(r):
+    """Each finger joint's flexion in the rest pose (deg; the angle from its parent's line about its own flexion axis,
+    x). relax_hands() curls to absolute angles by subtracting it (the model's fingers rest curled ~30 degrees a joint)."""
+    out = {}
+    for b in r.data.bones:
+        if not b.name.startswith("finger") or b.name.startswith("finger1-1") or b.parent is None: continue
+        M = b.matrix_local.to_3x3(); p = M.inverted() @ b.parent.matrix_local.col[1].xyz
+        out[b.name] = math.degrees(math.atan2(abs(p.z), p.y))
+    return out
+
 def _write_groups(ob, Wv, names):
     ob.vertex_groups.clear()
     for j, n in enumerate(names):
@@ -577,6 +792,7 @@ def build(log=print):
     _save(c)
     ob = import_model(); ob.hide_render = False
     Mmp = _place(ob, c); _save(c)
+    _paint_racerback(ob, log)
     V = _co(ob.data); Vn = np.empty(len(ob.data.vertices) * 3); ob.data.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
     T = _targets(c, Mmp, V)
     log("targets", {k: [round(x, 3) for x in v] for k, v in T.items() if k[:-1] in JOINT_BONE})
@@ -607,17 +823,19 @@ def build(log=print):
     Hn = np.array([abs(T["hipL"].x - T["hipR"].x) / 2, (T["hipL"].y + T["hipR"].y) / 2, (T["hipL"].z + T["hipR"].z) / 2])
     Sn = np.array([abs(T["shL"].x - T["shR"].x) / 2, (T["shL"].y + T["shR"].y) / 2, (T["shL"].z + T["shR"].z) / 2])
     new, fmap = _new_frames(r, F, T, Th, Tf, Thd, Hn, Sn)
+    hands = _refit_fingers(new, ob, log)
     X = _proxy(Xp, W, order, fmap)
     head_bones = _group(r, "head")
     hh, ht = new["head"][0], new["head"][1]
-    ctx = {"neck_z": Sn[2], "neck_y": hh.y, "chin_z": float((Mmp[9][2] + Mmp[10][2]) / 2 - 0.045),
+    ctx = {"neck_z": Sn[2], "neck_y": hh.y, "waist_z": float(Hn[2] + 0.18), "chin_z": float((Mmp[9][2] + Mmp[10][2]) / 2 - 0.045),
            "skull": np.array(hh + (ht - hh) * 0.4),
            "pits": [(np.array([sg * (Sn[0] - PIT[0][0]), Sn[1] + PIT[0][1], Sn[2] - PIT[0][2]]), np.array(PIT[1]))
                     for s, sg in SIDES],
            "groins": [(np.array([sg * (Hn[0] - GROIN[0][0]), Hn[1] + GROIN[0][1], Hn[2] - GROIN[0][2]]), np.array(GROIN[1]))
                       for s, sg in SIDES],
-           "legs": {s: _group(r, _leg_root(r, s)) for s, _ in SIDES}}
-    log("ctx", {k: (np.round(v, 3).tolist() if isinstance(v, np.ndarray) else v) for k, v in ctx.items() if k != "pits"},
+           "legs": {s: _group(r, _leg_root(r, s)) for s, _ in SIDES}, "hands": hands}
+    log("ctx", {k: (np.round(v, 3).tolist() if isinstance(v, np.ndarray) else v) for k, v in ctx.items()
+                if k not in ("pits", "hands")},
         "mouth", np.round(Mmp[9], 3).tolist())
     Wv, names, Q, info = _transfer(ob, X, Np, tris, W, order, head_bones, ctx)
     log("transfer", info)
@@ -641,7 +859,7 @@ def build(log=print):
         o = bpy.data.objects.get(n)
         if o is not None: o.hide_render = True; o.hide_viewport = True
     ob.hide_viewport = True                  # deformed only when rendering; poses measure the low copy
-    r["model"] = NAME; _reload_pose()
+    r["model"] = NAME; r["rest_flex"] = _rest_flex(r); _reload_pose()
     import mhpose as mp2
     mp2.reset(); log("ponytail rest", _pony_rest(r))
     np.save(os.path.join(HERE, "ai_ref", "full_proxy.npy"), X)
@@ -743,7 +961,9 @@ def on_pose():
     bvh = _body_bvh(names); Mr = r.matrix_world; Ri = Mr.inverted().to_3x3(); moved = []
     hb = r.pose.bones["head"]; skull = _skull(r)
     hx = (Mr.to_3x3() @ (hb.matrix.to_3x3() @ hb.bone.matrix_local.to_3x3().inverted()) @ Vector((1, 0, 0))).normalized()
-    pushes = []
+    pushes = []; hips = Mr @ r.pose.bones["root"].head
+    drape = Vector((skull.x - hips.x, skull.y - hips.y, 0))           # the floor direction from the hips to the head
+    if drape.length < 1e-3: drape = Vector((0, -1, 0))
     for n, keep in zip(names, PONY["keep"]):
         pb = r.pose.bones[n]; b = r.data.bones[n]
         head = Mr @ pb.head; L = b.length
@@ -768,8 +988,15 @@ def on_pose():
         pushes.append(k)
         if DEBUG_PONY: print("PONY", n, "head", _r3(head), "rigid", _r3(rigid), "rest", _r3(rest), "d", _r3(d), "tail", _r3(tail),
                              "skull", _r3(skull), "rs %.3f" % rs, "k", k)
-        if tail.z < PONY["margin"] * 0.5:
-            tail.z = PONY["margin"] * 0.5; tail = head + (tail - head).normalized() * L
+        fz = PONY["margin"] * 0.5
+        near = 1 - (tail.z - fz) / PONY["soft"]          # nearing the floor it bends away from the body, so the hair
+        if 0 < near < 1 and tail.z >= fz:                # meets the floor at a slant, not folded square onto it
+            tail = head + ((tail - head).normalized() + drape.normalized() * near).normalized() * L
+        if tail.z < fz:                                 # on the floor it lies along it, away from the body (pushed up
+            flat = Vector((tail.x - head.x, tail.y - head.y, 0))   # off it, downward dog's piled into folds)
+            if flat.length < 0.3 * L: flat = drape
+            drop = max(head.z - fz, 0.0); run = math.sqrt(max(L * L - drop * drop, 0.0))
+            tail = Vector((head.x, head.y, fz)) + flat.normalized() * run
         d = (tail - head).normalized()
         cur = pb.y_axis.normalized(); q = cur.rotation_difference((Ri @ d).normalized())
         hp = pb.head.copy()

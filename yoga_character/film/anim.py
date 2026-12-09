@@ -153,10 +153,7 @@ def triangle_wide():
         TRI_WIDE["L"] = tuple(mhpose.wpos("foot.L"))[:2]; TRI_WIDE["R"] = tuple(mhpose.wpos("foot.R"))[:2]
     T = mhpose.TRIANGLE
     mhpose.reset()
-    mhpose.set_dirs({"spine05": (0.62, 0, 0.78), "spine04": (0.86, 0, 0.51), "spine03": (0.95, 0, 0.30),
-                     "spine02": (0.98, 0, 0.18), "spine01": (0.99, 0, 0.12),
-                     "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": T["head"]},
-                    mhpose._pelvis_tilt((0.62, 0, 0.78), T["pelvis"]))
+    mhpose.triangle_torso()
     b = rig().data.bones
     reach = {s: 0.992 * sum((b[n + s].tail_local - b[n + s].head_local).length
                             for n in ("upperleg01.", "upperleg02.", "lowerleg01.", "lowerleg02.")) for s in "LR"}
@@ -169,7 +166,7 @@ def triangle_wide():
     pr.matrix = Matrix.Translation((sx, 0, hz - hL.z)) @ pr.matrix; bpy.context.view_layer.update()
     print("TRI_WIDE shift %.3f drop %.3f" % (sx, hL.z - hz))
     mhpose.ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); mhpose.flat_foot("L", (1.0, -0.1))
-    mhpose.ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); mhpose.flat_foot("R", mhpose.BACK_FOOT)
+    mhpose.ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); mhpose.flat_foot("R", T["back_foot"])
     shL = mhpose.wpos("upperarm01.L"); shR = mhpose.wpos("upperarm01.R")
     kn = mhpose.wpos("lowerleg01.L"); an = mhpose.wpos("foot.L"); lo_t, hi_t = T["shin"]
     t = min(max((shL.x - an.x) / (kn.x - an.x), lo_t), hi_t); c = an + (kn - an) * t
@@ -180,9 +177,7 @@ def triangle_wide():
     mhpose.aim_hand("L", lo + (an - kn).normalized() * 0.2, (0, 1, 0))
     mhpose.relax_hands(0.0, 0.0)
     for f in range(2, 6):
-        for j, deg in ((1, 10), (2, 25), (3, 15)):
-            pb = rig().pose.bones.get("finger%d-%d.L" % (f, j))
-            if pb is not None: pb.rotation_euler.x = mhpose._CURL_SIGN.get(pb.name, 1.0) * math.radians(deg)
+        for j, deg in T["shin_curl"]: mhpose.curl_finger("finger%d-%d.L" % (f, j), deg)
     bpy.context.view_layer.update()
     mhpose.twist("head", (0.95, 0, 0.3), T["look"])
     mhpose.ground()

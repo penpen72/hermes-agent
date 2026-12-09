@@ -64,7 +64,8 @@ def smile(amount=None, jaw_deg=0.0):
 LIP_SEAL = None          # (oris01 dz, oris05 dz) found once per build by calibrate_lip_seal()
 JAW_CLOSE = 0.0         # degrees the jaw closes so the lips meet (found by calibrate_lip_seal)
 THUMB_IN = 15.0             # relaxed hands: the thumb turned in toward the index finger by this much (deg)
-TREE_SOLE = (0.13, 0.22)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
+TREE_FINGERS = 0.25            # tree pose: relax_hands' curl for the palms pressed together overhead
+TREE_SOLE = (0.12, 0.28)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
 TREE_POLE = (0.65, -0.25, 0.40)   # ... and the point its knee bends towards (world). (At 0.29 the thigh stood level, the
                             # shin hidden behind it and the foot hanging from the groin like a spike)
 
@@ -205,6 +206,21 @@ def ik(limb, target, pole, want_mid=None):
     c.pole_angle = math.radians(best[1]); bpy.context.view_layer.update()
     return c
 
+SHOULDER_SHARE = 0.15   # arms overhead: this share of the arm's lift from hanging turns the shoulder (shoulder01)
+
+def lift_shoulder(side, target, share=SHOULDER_SHARE):
+    """Part of an arm's lift toward `target` taken at the shoulder girdle, as the shoulder blade turns up when the arm
+    rises overhead. (The complete model: the whole lift at the shoulder joint, ~160 degrees in downward dog, folded the
+    armpit's skin down over the bra.) Call before the arm's ik()."""
+    if skin() == "Body": return
+    r = rig(); pb = r.pose.bones["shoulder01." + side]; j = wpos("upperarm01." + side)
+    d0 = (wpos("lowerarm02." + side, "tail") - j).normalized(); d1 = (Vector(target) - j).normalized()
+    axis = d0.cross(d1)
+    if axis.length < 1e-6: return
+    R = Matrix.Rotation(share * d0.angle(d1), 4, axis.normalized()); h = pb.head.copy()   # (rig rotation-free)
+    pb.matrix = Matrix.Translation(h) @ R @ Matrix.Translation(-h) @ pb.matrix
+    bpy.context.view_layer.update()
+
 def aim(bone, point, up_point=None, up_axis="TRACK_Z"):
     r = rig(); pb = r.pose.bones[bone]
     e = _empty(bone + "_aim", point)
@@ -280,8 +296,21 @@ def flat_foot(side, heading=None, toe_up_deg=0.0):
 
 _CURL_SIGN = {}
 
+def _flex(n):
+    """The rest pose's own flexion of finger joint `n` (deg), or None (the assembled body's fingers rest straight)."""
+    if skin() == "Body": return None
+    v = rig().get("rest_flex", {}).get(n)
+    return None if v is None else float(v)
+
+def curl_finger(n, deg):
+    """Finger joint `n` flexed `deg` toward the palm (absolute: the rest pose's own curl taken off). Its sign must be
+    known (relax_hands() finds it)."""
+    pb = rig().pose.bones.get(n)
+    if pb is not None: pb.rotation_euler.x = _CURL_SIGN.get(n, 1.0) * math.radians(deg - (_flex(n) or 0.0))
+
 def relax_hands(curl=1.0, thumb=0.5):
-    """Natural relaxed fingers: each finger joint flexes toward the palm (sign found per bone once)."""
+    """Natural relaxed fingers: each finger joint flexes toward the palm (sign found per bone once), `curl` times the
+    nominal angles (the thumb: `thumb` times)."""
     r = rig(); c0, t0 = _rest_curl()
     for side in ("L", "R"):
         for f in range(1, 6):
@@ -289,7 +318,9 @@ def relax_hands(curl=1.0, thumb=0.5):
                 n = "finger%d-%d.%s" % (f, j, side)
                 if n not in r.pose.bones: continue
                 pb = r.pose.bones[n]; pb.rotation_mode = "XYZ"
-                ang = math.radians(base * ((thumb - t0) if f == 1 else (curl - c0)) * (1.0 + 0.12 * (f - 2)))
+                k = base * (1.0 + 0.12 * (f - 2)); rf = None if (f, j) == (1, 1) else _flex(n)
+                if rf is None: ang = math.radians(k * ((thumb - t0) if f == 1 else (curl - c0)))
+                else: ang = math.radians(k * (thumb if f == 1 else curl) - rf)      # the model's own rest curl off
                 if n not in _CURL_SIGN:
                     # palm side = toward the middle of the hand's own palm normal: test which sign closes the hand
                     tip0 = r.matrix_world @ pb.tail
@@ -388,9 +419,11 @@ def tree():
         up_axis=max(cand, key=lambda k: cand[k].z))
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
     top = max(shL.z, shR.z) + 0.43
+    lift_shoulder("L", (0.022, -0.03, top)); lift_shoulder("R", (-0.022, -0.03, top))
     ik("arm.L", (0.022, -0.03, top), (0.55, 0.05, shL.z + 0.25))
     ik("arm.R", (-0.022, -0.03, top), (-0.55, 0.05, shR.z + 0.25))
     aim_hand("L", (0.012, -0.03, top + 0.2), (-1, 0, 0)); aim_hand("R", (-0.012, -0.03, top + 0.2), (1, 0, 0))   # palms together
+    relax_hands(TREE_FINGERS, TREE_FINGERS)         # the rest pose's curl read as fists pressed together overhead
     ground()
 
 def warrior2():
@@ -434,6 +467,7 @@ def _downdog(tilt):
     arm_dir = Vector(spine).normalized()
     reach = 0.56
     hL = shL + arm_dir * reach + Vector((0.03, 0, 0)); hR = shR + arm_dir * reach + Vector((-0.03, 0, 0))
+    lift_shoulder("L", hL); lift_shoulder("R", hR)
     ik("arm.L", hL, (shL.x + 0.4, shL.y, shL.z + 0.3)); ik("arm.R", hR, (shR.x - 0.4, shR.y, shR.z + 0.3))
     lift = DOWNDOG["hand_lift"]                # palms flat on the floor, fingers forward (pointing down, the hands stood
     aim_hand("L", hL + Vector((0.03, -0.15, lift)), (0, 0, -1)); aim_hand("R", hR + Vector((-0.03, -0.15, lift)), (0, 0, -1))   # on their fingertips)
@@ -463,19 +497,21 @@ def _lower_spine(spine, share):
     b = rig().data.bones["spine05"]; rest = (rig().matrix_world.to_3x3() @ b.matrix_local.col[1].xyz).normalized()
     return tuple(Quaternion().slerp(_torso_turn(spine), share + (1 - share) / 2) @ rest)
 
-DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=-0.6, pelvis=0.6)
+DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, fingers=0.1, pelvis=0.6)
 # neck: its bones' and the head's degrees past the spine's line; hand_lift: the point the hand aims at, above the wrist,
-# 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (< 0 straightens);
+# 15 cm ahead (m: 0 sloped the palm 15 degrees down); heel_lift: degrees; fingers: relax_hands' curl (0: straight);
 # pelvis: _pelvis_tilt's share (1.0: the whole fold at the hips, ~110 degrees, folded the buttocks over; 0.6 bends the
 # waist and the hips ~55 degrees each)
 
-TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0, pelvis=0.6)
+TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0, shin_curl=((1, 10), (2, 25), (3, 15)),
+                back_foot=(0.6, -1.0))
 # head: the head bone's direction; shin: how far up the shin (ankle 0, knee 1) the lower hand may rest, the arms in one
 # line where they can be; palm: the hand bone this far in front of the shin's surface; look: head turn toward the top
-# hand (deg); pelvis: _pelvis_tilt's share
-WARRIOR2_FINGERS = -0.15
-BACK_FOOT = (0.8, -1.0)    # warrior II / triangle back foot heading: turned in ~40 degrees (at 15 it pointed at the
-                           # front camera, foreshortened to its toes, and read as standing on tiptoe)
+# hand (deg); shin_curl: the lower hand's finger joints' flexion (joint, deg); back_foot: the back foot's heading
+WARRIOR2_FINGERS = 0.15
+BACK_FOOT = (0.45, -1.0)   # warrior II's back foot heading: turned in ~24 degrees (at 15 it pointed at the front
+                           # camera, foreshortened to its toes, and read as standing on tiptoe; at 40 it pointed at the
+                           # front foot, a lunge's back foot)
 
 def _within_reach(side, ankle, slack=0.995):
     """Pull a straight leg's ankle target in along x until the leg can reach it (out of reach, IK stops short and
@@ -494,17 +530,34 @@ def _front_y(x, z):
     hit, loc, *_ = bpy.context.scene.ray_cast(dg, Vector((x, -2.0, z)), Vector((0, 1, 0)))
     return loc.y if hit else None
 
+def triangle_torso():
+    """The torso bent sideways over the front leg. The complete model: each bone turned about the front-to-back axis
+    to TRI_BEND's angle, its own forward/back lean kept. (Aiming its spine bones at the old directions, which have no
+    lean, twisted every lordotic bone about the vertical too: the chest wrung toward the floor like a candy wrapper.)"""
+    if skin() == "Body":
+        set_dirs({"spine05": (0.62, 0, 0.78), "spine04": (0.86, 0, 0.51), "spine03": (0.95, 0, 0.30),
+                  "spine02": (0.98, 0, 0.18), "spine01": (0.99, 0, 0.12),
+                  "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12),
+                  "head": TRIANGLE["head"]})
+        return
+    rots = {}; prev = 0.0
+    for b, a in TRI_BEND:
+        rots[b] = Quaternion((0, 1, 0), math.radians(a - prev)); prev = a
+    set_dirs({"head": TRIANGLE["head"]}, rots)
+
+TRI_BEND = (("root", 30.0), ("spine05", 42.0), ("spine04", 58.0), ("spine03", 70.0), ("spine02", 77.0),
+            ("spine01", 82.0), ("neck01", 84.0), ("neck02", 85.0), ("neck03", 86.0))
+# triangle, the complete model: each bone's sideways bend from upright (deg, cumulative down the chain; root is the
+# pelvis, which tilts with the torso so the hips take part of the fold)
+
 def triangle():
     reset()
     drop = 0.16; drop_root(drop)
-    set_dirs({"spine05": (0.62, 0, 0.78), "spine04": (0.86, 0, 0.51), "spine03": (0.95, 0, 0.30),
-              "spine02": (0.98, 0, 0.18), "spine01": (0.99, 0, 0.12),
-              "neck01": (0.99, -0.05, 0.12), "neck02": (0.99, -0.05, 0.12), "neck03": (0.99, -0.05, 0.12), "head": TRIANGLE["head"]},
-             _pelvis_tilt((0.62, 0, 0.78), TRIANGLE["pelvis"]))
+    triangle_torso()
     hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
     aL = Vector((hipL.x + 0.50, -0.02, 0.075)); aR = Vector((hipR.x - 0.50, 0.0, 0.075))
     ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
-    ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", BACK_FOOT)
+    ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", TRIANGLE["back_foot"])
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
     kn = wpos("lowerleg01.L"); an = wpos("foot.L"); lo_t, hi_t = TRIANGLE["shin"]      # the lower hand rests on the front
     t = min(max((shL.x - an.x) / (kn.x - an.x), lo_t), hi_t); c = an + (kn - an) * t    # of the shin, under the shoulder
@@ -515,9 +568,7 @@ def triangle():
     aim_hand("L", lo + (an - kn).normalized() * 0.2, (0, 1, 0))                # fingers down the shin, the palm on it
     relax_hands(0.0, 0.0)
     for f in range(2, 6):                         # the lower hand's fingers curl round the shin
-        for j, deg in ((1, 10), (2, 25), (3, 15)):
-            pb = rig().pose.bones.get("finger%d-%d.L" % (f, j))
-            if pb is not None: pb.rotation_euler.x = _CURL_SIGN.get(pb.name, 1.0) * math.radians(deg)
+        for j, deg in TRIANGLE["shin_curl"]: curl_finger("finger%d-%d.L" % (f, j), deg)
     bpy.context.view_layer.update()
     twist("head", (0.95, 0, 0.3), TRIANGLE["look"])   # look up toward the raised hand
     ground()
