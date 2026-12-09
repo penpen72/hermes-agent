@@ -51,7 +51,9 @@ MAX_INFL = 6
 PIT_SMOOTH = 80             # extra smoothing passes in the armpit folds (ctx["pits"]: ellipsoids below the shoulders)
 PIT = ((0.035, 0.0, 0.11), (0.05, 0.08, 0.10))   # armpit ellipsoid: centre offset in from/below the shoulder joint, radii
 BRA_TEXEL = (1.02, 0.15, 0.25)   # bra texel: blue over green by this factor, saturation and value above
-BRA_SOFT = 6                # smoothing passes over the bra texel mask (its edge is jagged at the texture's scale)
+BRA_SOFT = 20               # smoothing passes over the bra texel mask (its edge is jagged at the texture's scale) ...
+BRA_EDGE = (0.1, 0.4)       # ... and the ramp on it: the torso-only zone reaches ~1 cm past the bra's edge, so a raised
+                            # arm stretches plain armpit skin (stretched, the jagged rose-to-skin edge streaked)
 CROTCH_MID = 0.004         # m: off the midline, a vertex takes no weight from the other leg
 GROIN = ((0.03, 0.0, 0.07), (0.07, 0.10, 0.08))  # groin ellipsoid: centre offset in from/below the hip joint, radii
 PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.6, 0.9, 1.0), margin=0.035, soft=0.08)
@@ -722,7 +724,7 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     # dragged across the ribs as skin showing through the bra
     zb = np.nonzero((U[:, 2] > ctx["waist_z"]) & (U[:, 2] < ctx["neck_z"] + 0.08))[0]
     bm = np.zeros(nU, np.float32); bm[zb] = _bra_texels(ob, first[zb])
-    bm = _smooth(bm[:, None], e, deg, BRA_SOFT)[:, 0]; bm = np.clip((bm - 0.35) / 0.3, 0, 1)
+    bm = _smooth(bm[:, None], e, deg, BRA_SOFT)[:, 0]; bm = np.clip((bm - BRA_EDGE[0]) / (BRA_EDGE[1] - BRA_EDGE[0]), 0, 1)
     armc = [j for j, n in enumerate(order) if n.split(".")[0] in ARM + ("wrist",)
             or n.startswith("finger") or n.startswith("metacarpal")]
     bi = np.nonzero(bm > 0)[0]
