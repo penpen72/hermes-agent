@@ -59,8 +59,9 @@ BRA_EDGE = (0.04, 0.3)      # ... and the ramp on it: the torso-only zone reache
                             # arm stretches plain armpit skin (stretched, the jagged rose-to-skin edge streaked)
 CROTCH_MID = 0.004         # m: off the midline, a vertex takes no weight from the other leg
 GROIN = ((0.03, 0.0, 0.07), (0.07, 0.10, 0.08))  # groin ellipsoid: centre offset in from/below the hip joint, radii
-PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, keep=(0.6, 0.9, 1.0), margin=0.035, soft=0.08)
-# ponytail: hair this far behind the skull centre (m, blend) is the ponytail; `keep`: how much each bone keeps the
+PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, cut=1.64, keep=(0.6, 0.9, 1.0), margin=0.035, soft=0.08)
+# ponytail: hair this far behind the skull centre (m, blend) is the ponytail; below `cut` (m, under the tie) it is a
+# shell of its own, apart from the scalp, and goes whole; `keep`: how much each bone keeps the
 # direction it hangs in at rest (0 = carried by the head, 1 = keeps its world direction); `margin`: off the body;
 # `soft`: within this of the floor a bone bends away from the body
 REST_CURL = 1.0             # the rest fingers are relax_hands(REST_CURL) fingers (the hand was fitted in that pose)
@@ -612,12 +613,28 @@ def _smooth(Ws, e, deg, passes, f=None, a=0.5):
         Ws = (1 - k) * Ws + k * acc / deg[:, None]
     return Ws
 
-def _ponytail(U, hw, C, neck_z):
+def _components(sel, e):
+    """Connected components of the vertices `sel` over the edges `e` (union-find): a label per vertex, -1 off `sel`."""
+    par = np.arange(len(sel))
+    def root(i):
+        while par[i] != i: par[i] = par[par[i]]; i = par[i]
+        return i
+    for a, b in e[sel[e[:, 0]] & sel[e[:, 1]]].tolist():
+        ra, rb = root(a), root(b)
+        if ra != rb: par[max(ra, rb)] = min(ra, rb)
+    return np.array([root(i) if sel[i] else -1 for i in range(len(sel))])
+
+def _ponytail(U, hw, C, neck_z, e):
     """The ponytail: hair behind the skull. Returns its share per vertex, the chain's points (tie -> tip) and each
-    vertex's arclength along the chain."""
-    yr = U[:, 1] - C[1]
-    pf = hw * np.clip((yr - PONY["y"][0]) / (PONY["y"][1] - PONY["y"][0]), 0, 1) * (U[:, 2] < PONY["top"]) \
-        * (U[:, 2] > neck_z - 0.05)
+    vertex's arclength along the chain. Under the tie the ponytail is a shell apart from the scalp: it goes whole, by
+    connected component (a share ramped by distance behind the skull split its inner side, which hangs as near the
+    skull centre as the scalp's back, between the head and the chain: in downward dog those strands stretched from
+    the head, pointing to the hips, down to the floor)."""
+    yr = U[:, 1] - C[1]; z = U[:, 2]
+    pf = hw * np.clip((yr - PONY["y"][0]) / (PONY["y"][1] - PONY["y"][0]), 0, 1) * (z < PONY["top"]) * (z > neck_z - 0.05)
+    lab = _components((hw > 0.5) & (yr > 0) & (z < PONY["cut"]) & (z > neck_z - 0.05), e)
+    for c in np.unique(lab[lab >= 0]):
+        m = lab == c; pf[m] = hw[m] * (pf[m].mean() > 0.5)
     P = U[pf > 0.5]; cl = []
     for z in np.arange(P[:, 2].max() - 0.005, P[:, 2].min(), -0.012):
         m = np.abs(P[:, 2] - z) < 0.006
@@ -693,16 +710,16 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     off = np.clip((dist - HAIR_GAP[0]) / (HAIR_GAP[1] - HAIR_GAP[0]), 0, 1) * zone
     hw = np.maximum(hair.astype(np.float32), off.astype(np.float32))
     Wm *= (1 - hw)[:, None]; Wm[:, hcol] += hw
+    tri = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", tri); tri = inv[tri.reshape(-1, 3)]
+    e = np.unique(np.sort(np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]], 1), axis=0)
     # the ponytail: its share of the head weight goes to the chain, by arclength between the bones' middles
-    pf, Q, idx, sv, L = _ponytail(U, hw, ctx["skull"], ctx["neck_z"])
+    pf, Q, idx, sv, L = _ponytail(U, hw, ctx["skull"], ctx["neck_z"], e)
     nb = PONY["bones"]; mids = (np.arange(nb) + 0.5) * L / nb; share = np.zeros((len(idx), nb), np.float32)
     t = np.clip((sv - mids[0]) / (L / nb), 0, nb - 1); i0 = np.floor(t).astype(int); fr = t - i0; i1 = np.minimum(i0 + 1, nb - 1)
     share[np.arange(len(idx)), i0] += 1 - fr; share[np.arange(len(idx)), i1] += fr
     p = pf[idx][:, None] * Wm[idx, hcol:hcol + 1]
     Wm[idx, hcol] -= p[:, 0]; Wm[idx, -nb:] += p * share
     # smooth over the model's surface (welded)
-    tri = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", tri); tri = inv[tri.reshape(-1, 3)]
-    e = np.unique(np.sort(np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]], 1), axis=0)
     deg = np.bincount(e.ravel(), minlength=nU).astype(np.float32)
     Ws = _smooth(Wm, e, deg, SMOOTH)
     # armpits and groins: the torso/limb boundary in a closed fold is 1 cm wide; spread it so a raised arm or a thigh
