@@ -143,44 +143,9 @@ def anjali():
     _prayer()
     mhpose.ground()
 
-TRI_WIDE = {}
-
 def triangle_wide():
-    """Triangle on warrior II's stance, so neither foot slides in the transition: the pelvis shifts back over the
-    gap and lowers until both legs are straight (as a student does when the front knee straightens)."""
-    if not TRI_WIDE:                                   # warrior II's ankles (x, y): its feet stay planted
-        mhpose.warrior2()
-        TRI_WIDE["L"] = tuple(mhpose.wpos("foot.L"))[:2]; TRI_WIDE["R"] = tuple(mhpose.wpos("foot.R"))[:2]
-    T = mhpose.TRIANGLE
-    mhpose.reset()
-    mhpose.triangle_torso()
-    b = rig().data.bones
-    reach = {s: 0.992 * sum((b[n + s].tail_local - b[n + s].head_local).length
-                            for n in ("upperleg01.", "upperleg02.", "lowerleg01.", "lowerleg02.")) for s in "LR"}
-    hL = mhpose.wpos("upperleg01.L"); hR = mhpose.wpos("upperleg01.R")
-    aL = Vector((TRI_WIDE["L"][0], TRI_WIDE["L"][1], 0.075)); aR = Vector((TRI_WIDE["R"][0], TRI_WIDE["R"][1], 0.075))
-    dxL, dxR = aL.x - hL.x, aR.x - hR.x; eL, eR = (aL.y - hL.y) ** 2, (aR.y - hR.y) ** 2
-    sx = (dxL ** 2 - dxR ** 2 + eL - eR - reach["L"] ** 2 + reach["R"] ** 2) / (2 * (dxL - dxR))
-    hz = aL.z + math.sqrt(max(reach["L"] ** 2 - (dxL - sx) ** 2 - eL, 0.0))
-    pr = rig().pose.bones["root"]
-    pr.matrix = Matrix.Translation((sx, 0, hz - hL.z)) @ pr.matrix; bpy.context.view_layer.update()
-    print("TRI_WIDE shift %.3f drop %.3f" % (sx, hL.z - hz))
-    mhpose.ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); mhpose.flat_foot("L", (1.0, -0.1))
-    mhpose.ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); mhpose.flat_foot("R", T["back_foot"])
-    shL = mhpose.wpos("upperarm01.L"); shR = mhpose.wpos("upperarm01.R")
-    kn = mhpose.wpos("lowerleg01.L"); an = mhpose.wpos("foot.L"); lo_t, hi_t = T["shin"]
-    t = min(max((shL.x - an.x) / (kn.x - an.x), lo_t), hi_t); c = an + (kn - an) * t
-    fy = mhpose._front_y(c.x, c.z); lo = Vector((c.x, (fy if fy is not None else c.y - 0.05) - T["palm"], c.z))
-    mhpose.ik("arm.L", lo, (shL.x, shL.y + 0.4, shL.z))
-    mhpose.ik("arm.R", (shR.x, shR.y - 0.02, shR.z + 0.50), (shR.x, shR.y + 0.4, shR.z + 0.2))
-    mhpose.aim_hand("R", (shR.x, shR.y - 0.02, shR.z + 0.8), (0, -1, 0))
-    mhpose.aim_hand("L", lo + (an - kn).normalized() * 0.2, (0, 1, 0))
-    mhpose.relax_hands(0.0, 0.0)
-    for f in range(2, 6):
-        for j, deg in T["shin_curl"]: mhpose.curl_finger("finger%d-%d.L" % (f, j), deg)
-    bpy.context.view_layer.update()
-    mhpose.twist("head", (0.95, 0, 0.3), T["look"])
-    mhpose.ground()
+    """Triangle on warrior II's stance (mhpose.triangle: the feet stay where warrior II planted them)."""
+    mhpose.triangle()
 
 def capture_all(names, path_out):
     """Build each pose with its function and capture it, checking the round trip (captured basis, no constraints,

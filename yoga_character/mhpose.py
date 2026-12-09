@@ -514,14 +514,14 @@ DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.05, heel_lift=0.0, finge
 # waist and the hips ~55 degrees each)
 
 TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0, shin_curl=((1, 10), (2, 25), (3, 15)),
-                back_foot=(0.6, -1.0))
+                back_foot=(0.7, -1.0))
 # head: the head bone's direction; shin: how far up the shin (ankle 0, knee 1) the lower hand may rest, the arms in one
 # line where they can be; palm: the hand bone this far in front of the shin's surface; look: head turn toward the top
 # hand (deg); shin_curl: the lower hand's finger joints' flexion (joint, deg); back_foot: the back foot's heading
 WARRIOR2_FINGERS = 0.15
-BACK_FOOT = (0.45, -1.0)   # warrior II's back foot heading: turned in ~24 degrees (at 15 it pointed at the front
-                           # camera, foreshortened to its toes, and read as standing on tiptoe; at 40 it pointed at the
-                           # front foot, a lunge's back foot)
+BACK_FOOT = (0.62, -1.0)   # warrior II's back foot heading: turned in ~32 degrees (at 15 and 24 it pointed at the
+                           # front camera, foreshortened to its toes, and read as standing on tiptoe; at 40 it pointed at
+                           # the front foot, a lunge's back foot)
 
 def _within_reach(side, ankle, slack=0.995):
     """Pull a straight leg's ankle target in along x until the leg can reach it (out of reach, IK stops short and
@@ -560,12 +560,28 @@ TRI_BEND = (("root", 30.0), ("spine05", 42.0), ("spine04", 58.0), ("spine03", 70
 # triangle, the complete model: each bone's sideways bend from upright (deg, cumulative down the chain; root is the
 # pelvis, which tilts with the torso so the hips take part of the fold)
 
+_W2_ANKLES = {}
+LEG_STRAIGHT = 0.992    # triangle: each leg reaches this share of its length (straight, the knee not locked back)
+
 def triangle():
+    """Triangle on warrior II's stance, so neither foot slides between them (the film flows from one to the other): the
+    pelvis shifts back over the gap and lowers until both legs are straight, as a student's does when the front knee
+    straightens. (A fixed 50 cm stance left the back foot 7 cm off the floor once the pelvis tilted with the torso.)"""
+    if not _W2_ANKLES:
+        warrior2()
+        for s_ in "LR": _W2_ANKLES[s_] = tuple(wpos("foot." + s_))[:2]
     reset()
-    drop = 0.16; drop_root(drop)
     triangle_torso()
-    hipL = wpos("upperleg01.L"); hipR = wpos("upperleg01.R")
-    aL = Vector((hipL.x + 0.50, -0.02, 0.075)); aR = Vector((hipR.x - 0.50, 0.0, 0.075))
+    b = rig().data.bones
+    reach = {s_: LEG_STRAIGHT * sum((b[n + s_].tail_local - b[n + s_].head_local).length
+                                    for n in ("upperleg01.", "upperleg02.", "lowerleg01.", "lowerleg02.")) for s_ in "LR"}
+    hL = wpos("upperleg01.L"); hR = wpos("upperleg01.R")
+    aL = Vector((*_W2_ANKLES["L"], 0.075)); aR = Vector((*_W2_ANKLES["R"], 0.075))
+    dxL, dxR = aL.x - hL.x, aR.x - hR.x; eL, eR = (aL.y - hL.y) ** 2, (aR.y - hR.y) ** 2
+    sx = (dxL ** 2 - dxR ** 2 + eL - eR - reach["L"] ** 2 + reach["R"] ** 2) / (2 * (dxL - dxR))   # both legs reach
+    hz = aL.z + math.sqrt(max(reach["L"] ** 2 - (dxL - sx) ** 2 - eL, 0.0))
+    pr = rig().pose.bones["root"]
+    pr.matrix = Matrix.Translation((sx, 0, hz - hL.z)) @ pr.matrix; bpy.context.view_layer.update()
     ik("leg.L", aL, (aL.x * 0.6, -0.8, 0.45)); flat_foot("L", (1.0, -0.1))
     ik("leg.R", aR, (aR.x * 0.6, -0.8, 0.45)); flat_foot("R", TRIANGLE["back_foot"])
     shL = wpos("upperarm01.L"); shR = wpos("upperarm01.R")
