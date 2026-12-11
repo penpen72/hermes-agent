@@ -59,6 +59,24 @@ SMOOTH = dict(iterations=10, near=(0.01, 0.04), hand=1.5)   # the graft's correc
 SEAM_SKIN = (0.01, 0.05)   # linear G - B: the bra's rose below the first (B over G), skin above the second
 SEAM_DEPTH = 0.002         # m: the graft at most this far under a see-through face (deeper, it showed as a pocket)
 BACK_GLOW, BACK_HOPS = 0.35, 20   # the model's back within BACK_HOPS edges of the cut: its texture glowing this much
+RIM = dict(x=0.10, y=(-0.05, 0.07), z=(1.14, 1.29), off=0.008, near=0.02)
+# m, the model at rest (|x| over x): its kept surface here within `near` of the cut or standing more than `off` off our
+# torso, joined to the cut, is its arm's root fused to its side: the bra's rim round it (~2 cm out) and the walls of the
+# hole round the arm (wound inward: they showed their dark backs). Raised, the arm drew them out as tongues and spikes of
+# bra and skin over the armholes; they go too, our torso under them carrying the bra (PANEL)
+PANEL = dict(x=0.085, y=(-0.08, 0.09), z=1.12, paint=1.05, front=(-0.03, 1.265), back=(0.05, 1.215), feather=0.003,
+             margin=0.015, size=2048)
+# the bra's side panel on our torso under the arm (the model has none: its arm is fused there), in the graft's texture
+# (|x| over x, y within y, above z; painted, and off the arm's weights, down to `paint`: our torso below z there showed
+# as notches of skin at the band): below the armhole, a line from the model's bra edge in front of the arm (`front`,
+# y z) to the one behind it (`back`), `feather` soft; our arm's own skin stays. Those points, and our torso up to
+# `margin` above the line, lose the arm's weights (on ours the panel stretched up the raised arm, as the model's did)
+COVER = (0.03, 0.01)   # m: our point is under the model's kept surface when a ray along its normal meets a kept face
+# first within COVER[0] outward or COVER[1] inward (by its nearest vertex alone, our torso under the arm, in the model's
+# hole round its fused arm, counted as under the bra's rim beside it: it was pulled onto it and cut away as deep)
+INNER = dict(limb=(0.3, 0.7), below=0.025)
+# our arm's inner side, `below` m under the shoulder joint and on the arm's weights (ramp `limb`): it lay against the
+# model's side at rest; on the model's weights it stayed there with the arm raised, a fin of skin from the ribs
 ARMPIT = ((-0.035, 0.0, -0.10), (0.05, 0.08, 0.09))   # m, from the shoulder joint (x inward): our armpit keeps its shape
 SIZE_AT = (-0.012, -0.004, 0.004)   # m along the forearm from the wrist joint: sections whose sizes set the hand's scale
 HAND_PARTS = ("wrist", "finger", "metacarpal")
@@ -204,6 +222,69 @@ def _cut(U, adj, E, bra_v, Wu, names, band, log):
     return out
 
 
+def _rim_box(U, sg):
+    return ((sg * U[:, 0] > RIM["x"]) & (U[:, 1] > RIM["y"][0]) & (U[:, 1] < RIM["y"][1]) & (U[:, 2] > RIM["z"][0])
+            & (U[:, 2] < RIM["z"][1]))
+
+def _rim(U, adj, cut, g, sg):
+    """The model's kept vertices on side sg standing off our torso beside the armpit, joined to the cut (RIM)."""
+    P, limb = g["P"], g["limb"]
+    F = [[int(v) for v in f] for f in g["faces"] if (limb[f] < 0.5).all() and (P[f, 0] > 0).all()]
+    bvh = BVHTree.FromPolygons(P.tolist(), F); x = sg * U[:, 0]; box = ~cut & _rim_box(U, sg)
+    ci = np.nonzero(cut & _rim_box(U, sg))[0]; kc = KDTree(len(ci))
+    for k, v in enumerate(ci): kc.insert(U[v], k)
+    kc.balance()
+    off = np.zeros(len(U), bool)
+    for i in np.nonzero(box)[0]:
+        q = Vector((x[i], U[i, 1], U[i, 2])); co, n, f, d = bvh.find_nearest(q)
+        off[i] = (co is not None and (q - co) @ n > RIM["off"]) or (len(ci) > 0 and kc.find(U[i])[2] < RIM["near"])
+    return _grow(adj, cut, off) & ~cut
+
+def _z_arm(y):
+    (y0, z0), (y1, z1) = PANEL["front"], PANEL["back"]; t = np.clip((y - y0) / (y1 - y0), 0, 1)
+    return z0 + t * t * (3 - 2 * t) * (z1 - z0)
+
+def _panel(Q, limb, margin=0.0, z=PANEL["paint"]):
+    """0..1 per point (the left side's frame): the bra's side panel on our torso (PANEL)."""
+    box = (Q[:, 0] > PANEL["x"]) & (Q[:, 1] > PANEL["y"][0]) & (Q[:, 1] < PANEL["y"][1]) & (Q[:, 2] > z)
+    return (box * np.clip((_z_arm(Q[:, 1]) + margin - Q[:, 2]) / PANEL["feather"] + 0.5, 0, 1)
+            * np.clip((0.6 - limb) / 0.2, 0, 1))
+
+def _paint_panel(mat, P, Fs, Us, limb, color):
+    """The side panel's mask in the graft's UV space (image `HeroArmsBra`; the right side is the left's mirror, on the
+    same texels) and the graft's material mixing the bra's colour (linear) in by it."""
+    old = bpy.data.images.get(NAME + "Bra")
+    if old is not None: bpy.data.images.remove(old)
+    n = PANEL["size"]; img = bpy.data.images.new(NAME + "Bra", n, n, alpha=False)
+    img.colorspace_settings.name = "Non-Color"
+    m = np.zeros((n, n)); hit = np.zeros((n, n), bool)
+    X = np.c_[P, limb]; tris, tuv = [], []
+    for f, uv in zip(Fs, Us):
+        if (P[f, 0] > 0).all():
+            for a in range(1, len(f) - 1): tris.append([f[0], f[a], f[a + 1]]); tuv.append(uv[[0, a, a + 1]])
+    tris, tuv = np.array(tris), np.array(tuv)
+    near = (P[tris, 0].max(1) > PANEL["x"] - 0.02) & (P[tris, 2].max(1) > PANEL["paint"])
+    for f, ix, iy, Q in _fm()._face_texels(np.nonzero(near)[0], X, tris, tuv, n, n):
+        m[iy, ix] = np.maximum(m[iy, ix], _panel(Q[:, :3], Q[:, 3])); hit[iy, ix] = True
+    for _ in range(4):                                    # past the islands' edges (filtering pulled skin in at seams)
+        g_ = np.zeros_like(m); c_ = np.zeros_like(m)
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            g_ += np.roll(np.roll(m * hit, dy, 0), dx, 1); c_ += np.roll(np.roll(hit, dy, 0), dx, 1)
+        grow = ~hit & (c_ > 0); m[grow] = g_[grow] / c_[grow]; hit |= grow
+    px = np.ones((n, n, 4), np.float32); px[..., :3] = m[..., None]
+    img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
+    nt = mat.node_tree
+    if "BraPanel" in nt.nodes: return img
+    bsdf = next(n_ for n_ in nt.nodes if n_.type == "BSDF_PRINCIPLED"); src = bsdf.inputs["Base Color"].links[0].from_socket
+    tex = nt.nodes.new("ShaderNodeTexImage"); tex.image = img
+    uvn = next((n_ for n_ in nt.nodes if n_.type == "TEX_IMAGE" and n_ is not tex and n_.inputs["Vector"].links), None)
+    if uvn is not None: nt.links.new(uvn.inputs["Vector"].links[0].from_socket, tex.inputs["Vector"])
+    mix = nt.nodes.new("ShaderNodeMix"); mix.name = "BraPanel"; mix.data_type = "RGBA"
+    a, b = [i for i in mix.inputs if i.type == "RGBA"][:2]
+    nt.links.new(tex.outputs["Color"], mix.inputs[0]); nt.links.new(src, a); b.default_value = (*color, 1.0)
+    nt.links.new(next(o for o in mix.outputs if o.type == "RGBA"), bsdf.inputs["Base Color"])
+    return img
+
 def _back(mat):
     """The model's material near its cut (`armback`): its back glows dimly in its colour (the bra's edges stand off our
     shoulder, and past them the model's unlit inside showed black)."""
@@ -280,7 +361,14 @@ def _remove(name):
         if me.users == 0: bpy.data.meshes.remove(me)
 
 
-def _graft_side(s, g, U, kd, cut, log):
+def _normals(P, faces, sg):
+    Nv = np.zeros_like(P)
+    for f in faces:
+        for a in range(1, len(f) - 1):
+            nrm = np.cross(P[f[a]] - P[f[0]], P[f[a + 1]] - P[f[0]]); Nv[f[[0, a, a + 1]]] += nrm
+    return Nv / (np.maximum(np.linalg.norm(Nv, axis=1, keepdims=True), 1e-12) * sg)   # mirrored faces wind the other way
+
+def _graft_side(s, g, U, tri, kd, cut, log):
     """Our body's piece for side s: its vertices (indices into ours, its points, mirrored for R), its faces (indices
     into ours) and which of its points lie under the model's kept surface."""
     P = g["P"] if s == "L" else _mx(g["P"])
@@ -294,7 +382,9 @@ def _graft_side(s, g, U, kd, cut, log):
     dring = np.full(len(P), 9.0)
     for i in np.nonzero(side & (near_d < GRAFT["near"]))[0]: dring[i] = kr.find(P[i])[2]
     region = cut["cut"] | cut["near"]
-    take = side & ((g["limb"] > 0.5) | ((near_d < GRAFT["near"]) & region[near_j]) | (dring < GRAFT["snap"]))
+    Q = P * [1.0 if s == "L" else -1.0, 1.0, 1.0]           # and our torso under the arm, the side panel's (PANEL)
+    panel = (_panel(Q, g["limb"], PANEL["margin"], PANEL["z"]) > 0) & (near_d < GRAFT["near"])
+    take = side & ((g["limb"] > 0.5) | ((near_d < GRAFT["near"]) & region[near_j]) | (dring < GRAFT["snap"]) | panel)
     fidx = [k for k, f in enumerate(g["faces"]) if take[f].all()]
     vid = np.unique(np.concatenate([g["faces"][k] for k in fidx])); rem = np.full(len(P), -1); rem[vid] = np.arange(len(vid))
     Ef = np.concatenate([np.c_[rem[g["faces"][k]], np.roll(rem[g["faces"][k]], -1)] for k in fidx]); adj = _csr(len(vid), Ef)
@@ -305,7 +395,14 @@ def _graft_side(s, g, U, kd, cut, log):
     keep = np.zeros(len(P), bool); keep[vid[comp == int(np.argmax(sizes))]] = True
     fidx = [k for k in fidx if keep[g["faces"][k]].all()]
     vid = np.unique(np.concatenate([g["faces"][k] for k in fidx]))
-    under = (~cut["gone"] & region)[near_j[vid]] & (g["limb"][vid] < 0.5)
+    T = tri[region[tri].any(1)]; kept = (~cut["gone"][T]).all(1); bvh = BVHTree.FromPolygons(U.tolist(), T.tolist())
+    Nv = _normals(P, [g["faces"][k] for k in fidx], 1.0 if s == "L" else -1.0)
+    def covered(i):
+        for d, lim in ((Vector(Nv[i]), COVER[0]), (-Vector(Nv[i]), COVER[1])):
+            hit = bvh.ray_cast(Vector(P[i]), d, lim)
+            if hit[0] is not None and kept[hit[2]]: return True
+        return False
+    under = np.array([g["limb"][v] < 0.5 and covered(v) for v in vid], bool)
     log("arms: graft", s, "verts", len(vid), "under the kept model", int(under.sum()), "pieces", sizes[:6])
     return vid, fidx, P[vid], under, dring[vid]
 
@@ -322,11 +419,17 @@ def finish(ob, r, g, Wv, names, log=print):
     bra_v = np.bincount(inv, bra_c.astype(float), len(U)) / np.maximum(np.bincount(inv, minlength=len(U)), 1)
     Wu = np.zeros((len(U), Wv.shape[1]), np.float32); Wu[inv] = Wv
     cuts = _cut(U, adj, E, bra_v, Wu, names, float(ob.get("band_top", 1.19)), log)
+    rims = np.zeros(len(U), bool)
+    for s, sg in (("L", 1.0), ("R", -1.0)):                # the arm's fused root beside the armpit goes too (RIM)
+        cs = cuts[s]; rim = _rim(U, adj, cs["cut"], g, sg); rims |= rim
+        box = cs["cut"] & _rim_box(U, sg); rims |= box                    # no ring there either: bra meets bra
+        cs["cut"] = cs["cut"] | rim; cs["gone"] = cs["gone"] | rim | box; cs["ring"] = cs["ring"] & ~rim & ~box
+        log("arms: rim", s, int(rim.sum()))
     gone = cuts["L"]["gone"] | cuts["R"]["gone"]; ring = cuts["L"]["ring"] | cuts["R"]["ring"]
     kd = KDTree(len(U))
     for i, p in enumerate(U): kd.insert(p, i)
     kd.balance()
-    sides = {s: _graft_side(s, g, U, kd, cuts[s], log) for s in ("L", "R")}
+    sides = {s: _graft_side(s, g, U, tri, kd, cuts[s], log) for s in ("L", "R")}
     # tones: the model's arm and hand skin against ours (the armpits left out)
     pit = lambda P, sg: _inside(P, (g["shoulder"] + np.array(ARMPIT[0])) * [sg, 1, 1], np.array(ARMPIT[1]))
     hand_u = Wu[:, [j for j, n in enumerate(names) if _part(n, "L", HAND_PARTS)]].sum(1) > 0.5
@@ -345,6 +448,8 @@ def finish(ob, r, g, Wv, names, log=print):
     pieces, Fs, Us, Ts, n0 = [], [], [], [], 0; Ul = U.tolist()
     for s, sg in (("L", 1.0), ("R", -1.0)):
         vid, fidx, P, under, dring = sides[s]; cut = cuts[s]; under = under.copy()
+        inner = (np.clip((g["limb"][vid] - INNER["limb"][0]) / (INNER["limb"][1] - INNER["limb"][0]), 0, 1)
+                 * (P[:, 2] < g["shoulder"][2] - INNER["below"]))
         rem = np.full(len(g["P"]), -1); rem[vid] = np.arange(len(vid)); F = [rem[g["faces"][k]] for k in fidx]
         Eg = np.unique(np.sort(np.concatenate([np.c_[f, np.roll(f, -1)] for f in F]), 1), axis=0)
         Nv = np.zeros_like(P)                                  # our piece's normals (faces as fans)
@@ -360,7 +465,7 @@ def finish(ob, r, g, Wv, names, log=print):
             co, n, f, d = bvh.find_nearest(Vector(P[i]))
             if co is None: continue
             co, n = np.array(co), np.array(n); agree = n @ Nv[i]
-            if kept[f] and (under[i] or (d < GRAFT["snap"] and agree > 0.3)):
+            if kept[f] and (under[i] or (d < GRAFT["snap"] and agree > 0.3 and inner[i] < 0.5)):
                 under[i] = True; tgt[i] = co - n * GRAFT["depth"]; pull[i] = 1.0
             elif not kept[f] and ((d < GRAFT["conform"] and agree > GRAFT["agree"]) or (seal[i] > 0 and d < GRAFT["seal"] and agree > 0)):
                 rim = dring[i] < GRAFT["rim"]
@@ -369,7 +474,7 @@ def finish(ob, r, g, Wv, names, log=print):
         P = P + pull[:, None] * (tgt - P)
         hw = np.clip(g["hw"][vid], 0, 1)[:, None]; tone = np.ones((len(P), 4), np.float32)
         tone[:, :3] = (1 - hw) * t_arm + hw * t_hand
-        pieces.append(dict(s=s, vid=vid, P=P, under=under, dring=dring, Eg=Eg)); Ts.append(tone)
+        pieces.append(dict(s=s, vid=vid, P=P, under=under, dring=dring, Eg=Eg, limb=g["limb"][vid], inner=inner)); Ts.append(tone)
         Fs += [list(f + n0) if s == "L" else list((f + n0)[::-1]) for f in F]
         Us += [g["uvs"][k] if s == "L" else g["uvs"][k][::-1] for k in fidx]; n0 += len(P)
     P = np.concatenate([pc["P"] for pc in pieces]); tone = np.concatenate(Ts)
@@ -383,7 +488,7 @@ def finish(ob, r, g, Wv, names, log=print):
     pits = (pit(U, 1) > 0) | (pit(U, -1) > 0)                 # not in the armpits: kept there, it was stretched
     for u in np.nonzero(_grow(adj, ~cut_all, cut_all, GRAFT["check"]) & gone & ~pits)[0]:
         bare[u] = not behind(first[u], GRAFT["hide"], GRAFT["under"])
-    gone &= ~bare
+    bare &= ~rims; gone &= ~bare
     # the model's weights across its cut fade from the bra's beside it (the nearest uncut vertex's) to its own over
     # BLEND m: the vertices of the cut it keeps (ring, bare skin) move with the bra (on its own weights, its arm fused to
     # its sides, they swung out with the arms as fins under the armpits), and the graft along the border, on this field,
@@ -418,7 +523,7 @@ def finish(ob, r, g, Wv, names, log=print):
         for j, n in enumerate(g["order"]):
             Wo[:, cix[n if pc["s"] == "L" else _mirror_name(n)]] += g["W"][vid, j]
         geo = _geo(P_, pc["Eg"], hid | (pc["dring"] < 0.01))
-        b = np.clip((GRAFT["fade"] - geo) / (GRAFT["fade"] - GRAFT["hold"]), 0, 1); b = b * b * (3 - 2 * b)
+        b = np.clip((GRAFT["fade"] - geo) / (GRAFT["fade"] - GRAFT["hold"]), 0, 1); b = b * b * (3 - 2 * b) * (1 - pc["inner"])
         Wh = np.zeros_like(Wo)
         for i in np.nonzero(b > 0)[0]:
             T, bv = (Tk, bk) if hid[i] else (Tb, ba)
@@ -432,7 +537,17 @@ def finish(ob, r, g, Wv, names, log=print):
     fk = [k for k, f in enumerate(Fs) if not deep[f].all()]; used = np.zeros(len(P), bool)
     for k in fk: used[Fs[k]] = True
     rem = np.cumsum(used) - 1; Fs = [list(rem[Fs[k]]) for k in fk]; Us = [Us[k] for k in fk]
-    P, Wg, tone = P[used], Wg[used], tone[used]
+    limb = np.concatenate([pc["limb"] for pc in pieces])
+    P, Wg, tone, limb = P[used], Wg[used], tone[used], limb[used]
+    # the bra's side panel on our torso under the arm, in the bra's colour there, and on the torso's weights (PANEL)
+    sel = bra_c & (np.abs(V[:, 0]) > RIM["x"]) & (np.abs(V[:, 1]) < 0.05) & (V[:, 2] > RIM["z"][0]) & (V[:, 2] < _z_arm(V[:, 1]) - 0.02)
+    bra_col = _linear(np.median(c[sel], 0)) if sel.sum() > 20 else _linear(np.median(c[bra_c], 0))
+    pv = _panel(P * np.c_[np.sign(P[:, 0]), np.ones(len(P)), np.ones(len(P))], limb, PANEL["margin"])
+    for s, sg in (("L", 1.0), ("R", -1.0)):
+        cols = [j for j, n in enumerate(allnames) if _part(n, s, HAND_PARTS + ("lowerarm", "upperarm"))]
+        k = (sg * P[:, 0] > 0) & (pv > 0); Wg[np.ix_(k, cols)] *= (1 - pv[k])[:, None]
+    Wg /= np.maximum(Wg.sum(1, keepdims=True), 1e-9)
+    log("arms: side panel colour", np.round(bra_col, 3).tolist(), "from", int(sel.sum()), "torso-only points", int((pv > 0.99).sum()))
     # the faces it keeps along the cut with the graft within SEAM_DEPTH of them throughout (corners, edge midpoints,
     # centre; either side: the model's winding is not consistent): their skin is see-through (SeamSkin), the seam the
     # bra's edge
@@ -457,6 +572,7 @@ def finish(ob, r, g, Wv, names, log=print):
     oa = bpy.data.objects.new(NAME, mesh); bpy.context.scene.collection.objects.link(oa)
     oa.parent = r; oa.matrix_parent_inverse = r.matrix_world.inverted()
     fm._write_groups(oa, Wg, allnames)
+    _paint_panel(amat, P, Fs, Us, limb, bra_col)
     oa.modifiers.new("Armature", "ARMATURE").object = r
     # linear blend skinning pinched the raised shoulders into lumps (downward dog): a corrective smooth, off the hands
     # and fading in from the kept model (smoothed there too, the graft drew back from the seam and opened holes)

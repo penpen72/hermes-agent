@@ -281,6 +281,35 @@ def _bounce_grey(mat):
     nt.links.new(f.outputs[0], mix.inputs[0]); nt.links.new(src, a); nt.links.new(bw.outputs[0], b)
     nt.links.new(next(o for o in mix.outputs if o.type == "RGBA"), bs.inputs["Base Color"])
 
+LEGGINGS = dict(value=0.33, below=1.15, rings=4, iters=15)
+# the leggings' surface (texels darker than `value`, grey-blue; vertices below `below` m, the eyes are as dark): the
+# model's dents and bumps there (a few mm, a few cm wide) shaded as dark smudges on the flat cloth; Taubin passes
+# (`iters`) take them out, fading in over `rings` edges from the leggings' edge (the skin's border stays put)
+
+def _smooth_leggings(ob, log=print):
+    me = ob.data; V = _co(me); first, inv = _weld(V); U = V[first]; n = len(U)
+    img = next(nd.image for nd in ob.active_material.node_tree.nodes if nd.type == "TEX_IMAGE")
+    w, h = img.size; px = np.empty(w * h * 4, np.float32); img.pixels.foreach_get(px); px = px.reshape(h, w, 4)
+    uv = np.empty(len(me.loops) * 2); me.uv_layers.active.data.foreach_get("uv", uv); uv = uv.reshape(-1, 2)
+    lv = np.empty(len(me.loops), np.int64); me.loops.foreach_get("vertex_index", lv); lw = inv[lv]
+    c = px[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * w).astype(int), 0, w - 1), :3]
+    mx = c.max(1); dark = (mx < LEGGINGS["value"]) & (c[:, 2] >= c[:, 0] * 0.95) & ((mx - c.min(1)) < 0.4 * mx)
+    cnt = np.bincount(lw, minlength=n); hit = np.bincount(lw, dark, minlength=n)
+    leg = (hit >= cnt) & (cnt > 0) & (U[:, 2] < LEGGINGS["below"])
+    t = lw.reshape(-1, 3); e = np.unique(np.sort(np.r_[t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]], 1), axis=0)
+    deg = np.maximum(np.bincount(e.ravel(), minlength=n), 1)
+    def mean(X):
+        acc = np.zeros_like(X); np.add.at(acc, e[:, 0], X[e[:, 1]]); np.add.at(acc, e[:, 1], X[e[:, 0]])
+        return acc / (deg[:, None] if X.ndim > 1 else deg)
+    f = leg.astype(float)
+    for _ in range(LEGGINGS["rings"]): f = np.minimum(f, mean(f)) * leg
+    X = U.copy()
+    for _ in range(LEGGINGS["iters"]):
+        for k in (0.5, -0.53): X = X + (k * f)[:, None] * (mean(X) - X)
+    me.vertices.foreach_set("co", X[inv].ravel()); me.update()
+    d = np.linalg.norm(X - U, axis=1)[leg]
+    log("leggings smoothed", int(leg.sum()), "verts, moved mm p50 %.2f p99 %.2f" % (np.median(d) * 1e3, np.percentile(d, 99) * 1e3))
+
 RACERBACK = dict(strap=0.013, column=0.018, junction=0.40, feather=0.0008, into=0.03)
 # m: the straps' and the centre column's half widths; junction: where the straps meet, as a share of the way from the
 # band's top up to the shoulder patches' tips; feather: the edge's soft width; into: the straps run on this far past
@@ -815,7 +844,7 @@ def build(log=print):
     if "ours" not in c: _measure_ours(c, parts)
     _save(c)
     ob = import_model(); ob.hide_render = False
-    Mmp = _place(ob, c); _save(c)
+    Mmp = _place(ob, c); _save(c); _smooth_leggings(ob, log)
     zb = _paint_racerback(ob, log); ob["band_top"] = float(zb); _paint_pits(ob, zb, log)
     V = _co(ob.data); Vn = np.empty(len(ob.data.vertices) * 3); ob.data.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
     T = _targets(c, Mmp, V)
