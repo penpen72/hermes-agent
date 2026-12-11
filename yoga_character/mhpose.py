@@ -68,8 +68,9 @@ TREE_FINGERS = -0.5            # tree pose: relax_hands' curl for the palms pres
                                # own curl: at 0.25 its fingers bent off the palm's plane, the hands met at the fingertips)
 TREE_TOGETHER = 2.5            # ... and its `together` (1: the rest pose's spread, a fan seen from the side)
 TREE_SOLE = (0.12, 0.28)    # tree pose: the raised foot's ankle, (x in from the standing hip, z up from its knee)
-TREE_POLE = (0.65, -0.25, 0.40)   # ... and the point its knee bends towards (world). (At 0.29 the thigh stood level, the
-                            # shin hidden behind it and the foot hanging from the groin like a spike)
+TREE_POLE = (0.7, 0.15, 0.50)   # ... and the point its knee bends towards (world). (At z 0.29 the thigh stood level, the
+                            # shin hidden behind it and the foot hanging from the groin like a spike; at y -0.25, in
+                            # front, the knee dropped forward toward the camera instead of opening to the side)
 
 def _lip_midline(body):
     """Rest-mesh indices of the upper- and lower-lip midline vertices nearest the lip contact line."""
@@ -596,11 +597,12 @@ DOWNDOG = dict(neck=(4.0, 8.0, 12.0, 16.0), hand_lift=0.02, heel_lift=0.0, finge
 # pelvis: _pelvis_tilt's share (1.0: the whole fold at the hips, ~110 degrees, folded the buttocks over; 0.6 bends the
 # waist and the hips ~55 degrees each)
 
-TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0, shin_curl=((1, 10), (2, 25), (3, 15)),
+TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38.0, shin_curl=((1, 4), (2, 10), (3, 6)),
                 back_foot=(0.7, -1.0))
 # head: the head bone's direction; shin: how far up the shin (ankle 0, knee 1) the lower hand may rest, the arms in one
 # line where they can be; palm: the hand bone this far in front of the shin's surface; look: head turn toward the top
-# hand (deg); shin_curl: the lower hand's finger joints' flexion (joint, deg); back_foot: the back foot's heading
+# hand (deg); shin_curl: the lower hand's finger joints' flexion (joint, deg; at 10/25/15 the fingers clawed into the
+# leggings); back_foot: the back foot's heading
 WARRIOR2_FINGERS = 0.15
 BACK_FOOT = (0.62, -1.0)   # warrior II's back foot heading: turned in ~32 degrees (at 15 and 24 it pointed at the
                            # front camera, foreshortened to its toes, and read as standing on tiptoe; at 40 it pointed at
