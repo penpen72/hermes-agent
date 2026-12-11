@@ -54,6 +54,10 @@ GRAFT = dict(over=0.025, near=0.04, depth=0.0006, conform=0.02, agree=0.5, smoot
 # the bra's edges in the poses (downward dog's shoulders slid over the bra). Under or inside the kept model it goes
 # farther than `tuck` from its edge (it came through the bra's sides in the poses).
 BLEND = 0.03     # m into the cut over which its weights fade from the bra's to its own
+SMOOTH = dict(iterations=10, near=(0.01, 0.04), hand=1.5)   # the graft's corrective smooth: full beyond near[1] (m) from
+# the kept model, none within near[0]; hand weight times `hand` taken off
+SEAM_SKIN = (0.01, 0.05)   # linear G - B: the bra's rose below the first (B over G), skin above the second
+SEAM_DEPTH = 0.002         # m: the graft at most this far under a see-through face (deeper, it showed as a pocket)
 BACK_GLOW, BACK_HOPS = 0.35, 20   # the model's back within BACK_HOPS edges of the cut: its texture glowing this much
 ARMPIT = ((-0.035, 0.0, -0.10), (0.05, 0.08, 0.09))   # m, from the shoulder joint (x inward): our armpit keeps its shape
 SIZE_AT = (-0.012, -0.004, 0.004)   # m along the forearm from the wrist joint: sections whose sizes set the hand's scale
@@ -218,6 +222,30 @@ def _back(mat):
     back = nt.nodes.new("ShaderNodeMixShader"); back.name = "ArmBackMix"
     nt.links.new(on.outputs[0], back.inputs[0]); nt.links.new(src, back.inputs[1]); nt.links.new(glow.outputs[0], back.inputs[2])
     nt.links.new(back.outputs[0], out.inputs["Surface"])
+
+def _seam_skin(mat):
+    """The model's material on the faces it keeps along the cut over the graft (`seamskin`): its skin there (texels
+    green over blue, SEAM_SKIN their linear G - B ramp) is transparent, the bra opaque. Kept, those faces' skin met the
+    graft's along their jagged edges (the model's back is ~1 cm triangles): cracks over the shoulder blades."""
+    nt = mat.node_tree
+    if "SeamSkin" in nt.nodes: return
+    out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"); src = out.inputs["Surface"].links[0].from_socket
+    tex = next(n for n in nt.nodes if n.type == "TEX_IMAGE")
+    a = nt.nodes.new("ShaderNodeAttribute"); a.attribute_name = "seamskin"; a.attribute_type = "GEOMETRY"
+    sep = nt.nodes.new("ShaderNodeSeparateColor"); nt.links.new(tex.outputs["Color"], sep.inputs[0])
+    gb = nt.nodes.new("ShaderNodeMath"); gb.operation = "SUBTRACT"
+    nt.links.new(sep.outputs[1], gb.inputs[0]); nt.links.new(sep.outputs[2], gb.inputs[1])
+    ramp = nt.nodes.new("ShaderNodeMapRange"); ramp.clamp = True
+    ramp.inputs["From Min"].default_value, ramp.inputs["From Max"].default_value = SEAM_SKIN
+    nt.links.new(gb.outputs[0], ramp.inputs["Value"])
+    fac = nt.nodes.new("ShaderNodeMath"); fac.operation = "MULTIPLY"
+    nt.links.new(a.outputs["Fac"], fac.inputs[0]); nt.links.new(ramp.outputs["Result"], fac.inputs[1])
+    clear = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mix = nt.nodes.new("ShaderNodeMixShader"); mix.name = "SeamSkin"
+    nt.links.new(fac.outputs[0], mix.inputs[0]); nt.links.new(src, mix.inputs[1]); nt.links.new(clear.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+    if hasattr(mat, "blend_method"): mat.blend_method = "CLIP"
+    if hasattr(mat, "shadow_method"): mat.shadow_method = "CLIP"
 
 def _arm_material(mat, image):
     """The model's material on MakeHuman's skin texture, multiplied by the point colour `armtone` (linear RGB)."""
@@ -396,7 +424,7 @@ def finish(ob, r, g, Wv, names, log=print):
             T, bv = (Tk, bk) if hid[i] else (Tb, ba)
             co, n, f, d = bv.find_nearest(Vector(P_[i])); Wh[i, :len(names)] = field(T, f, co)
         Wo = b[:, None] * Wh + (1 - b[:, None]) * Wo; Ws.append(Wo / np.maximum(Wo.sum(1, keepdims=True), 1e-9))
-        deep.append(hid & (_geo(P_, pc["Eg"], ~hid) > GRAFT["tuck"]))
+        deep.append(hid & (_geo(P_, pc["Eg"], ~hid) > GRAFT["tuck"]) & (pc["dring"] > GRAFT["rim"]))   # under the ring it stays
         log("arms: graft", pc["s"], "under", int(under.sum()), "inside", int((inside & ~under).sum()),
             "on the model's weights", int((b > 0.99).sum()), "deep", int(deep[-1].sum()))
     Wg = np.concatenate(Ws); deep = np.concatenate(deep)
@@ -405,11 +433,22 @@ def finish(ob, r, g, Wv, names, log=print):
     for k in fk: used[Fs[k]] = True
     rem = np.cumsum(used) - 1; Fs = [list(rem[Fs[k]]) for k in fk]; Us = [Us[k] for k in fk]
     P, Wg, tone = P[used], Wg[used], tone[used]
+    # the faces it keeps along the cut with the graft within SEAM_DEPTH of them throughout (corners, edge midpoints,
+    # centre; either side: the model's winding is not consistent): their skin is see-through (SeamSkin), the seam the
+    # bra's edge
+    bg = BVHTree.FromPolygons(P.tolist(), [[int(v) for v in f] for f in Fs])
+    kc = cut_all & ~gone; seam_f = (~gone[tri]).all(1) & kc[tri].any(1)
+    for k in np.nonzero(seam_f)[0]:
+        X = U[tri[k]]; n = np.cross(X[1] - X[0], X[2] - X[0]); n = Vector(n / max(np.linalg.norm(n), 1e-12))
+        for q in np.r_[X, (X + np.roll(X, -1, 0)) / 2, X.mean(0, keepdims=True)]:
+            if bg.ray_cast(Vector(q) + n * SEAM_DEPTH, -n, 2 * SEAM_DEPTH)[0] is None: seam_f[k] = False; break
     grp = ob.vertex_groups.new(name="ArmCut"); grp.add(np.nonzero(gone[inv])[0].tolist(), 1.0, "REPLACE")
     m = ob.modifiers.new("ArmCut", "MASK"); m.vertex_group = "ArmCut"; m.invert_vertex_group = True   # (the group first)
     near_cut = _grow(adj, cut_all, ~cut_all, BACK_HOPS)[inv].astype(np.float32)
     me.attributes.new("armback", "FLOAT", "POINT").data.foreach_set("value", near_cut)
     _back(ob.active_material)
+    me.attributes.new("seamskin", "FLOAT", "FACE").data.foreach_set("value", seam_f.astype(np.float32))
+    _seam_skin(ob.active_material)
     log("arms: kept for want of the graft %d" % int(bare[inv].sum()))
     mesh = bpy.data.meshes.new(NAME); mesh.from_pydata(P.tolist(), [], Fs); mesh.update()
     mesh.uv_layers.new(name="UVMap").data.foreach_set("uv", np.concatenate(Us).ravel())
@@ -419,6 +458,19 @@ def finish(ob, r, g, Wv, names, log=print):
     oa.parent = r; oa.matrix_parent_inverse = r.matrix_world.inverted()
     fm._write_groups(oa, Wg, allnames)
     oa.modifiers.new("Armature", "ARMATURE").object = r
+    # linear blend skinning pinched the raised shoulders into lumps (downward dog): a corrective smooth, off the hands
+    # and fading in from the kept model (smoothed there too, the graft drew back from the seam and opened holes)
+    hand = Wg[:, [j for j, n in enumerate(allnames) if n.split(".")[0].startswith(HAND_PARTS)]].sum(1)
+    kv = np.nonzero(~gone)[0]; kk = KDTree(len(kv))
+    for i, v in enumerate(kv): kk.insert(U[v], i)
+    kk.balance()
+    d = np.array([kk.find(p)[2] for p in P]); (d0, d1) = SMOOTH["near"]
+    ws = np.clip(1 - hand * SMOOTH["hand"], 0, 1) * np.clip((d - d0) / (d1 - d0), 0, 1)
+    grp = oa.vertex_groups.new(name="CSmooth")
+    for i in np.nonzero(ws > 0)[0]: grp.add([int(i)], float(ws[i]), "REPLACE")
+    cs = oa.modifiers.new("CSmooth", "CORRECTIVE_SMOOTH"); cs.rest_source = "ORCO"; cs.factor = 1.0
+    cs.iterations = SMOOTH["iterations"]; cs.use_pin_boundary = True; cs.vertex_group = "CSmooth"
+    cs.smooth_type = "LENGTH_WEIGHTED"
     sub = oa.modifiers.new("Sub", "SUBSURF"); sub.levels = 0; sub.render_levels = 2
     log("arms: graft verts %d, model verts cut %d, ring %d" % (len(P), int(gone[inv].sum()), int(ring[inv].sum())))
     return oa

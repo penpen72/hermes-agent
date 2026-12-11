@@ -363,7 +363,8 @@ def _paint_pits(ob, zb, log=print):
             k1 = inside(Q, sg) * side[lv[f]].all(); k2 = fold(Q, sg)
             if not ((k1 > 0) | (k2 > 0)).any(): continue
             old = px[iy, ix, :3]; ob_, _ = _labels(old)
-            b = np.clip((cut(Q) - Q[:, 2]) / fe + 0.5, 0, 1) * (k1 > 0)  # 1: the side panel's bra
+            b = np.clip((cut(Q) - Q[:, 2]) / fe + 0.5, 0, 1) * ((k1 > 0) | (k2 > 0))  # 1: the side panel's bra (in the
+            # fold too: skin there down to the fold's foot left a tongue of skin to the band, the shoulders' graft over it)
             new = cb[None, :] * b[:, None] + cs[None, :] * (1 - b[:, None])
             k = np.maximum(k1 * ~ob_, k2)                # outside the fold the bra that is there stays; in it, bra
             px[iy, ix, :3] = old * (1 - k[:, None]) + new * k[:, None]; n += int((k > 0).sum())   # smears go too
