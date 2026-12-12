@@ -58,7 +58,8 @@ SMOOTH = dict(iterations=10, near=(0.01, 0.04), hand=1.5)   # the graft's correc
 # the kept model, none within near[0]; hand weight times `hand` taken off
 SEAM_SKIN = (0.01, 0.05)   # linear G - B: the bra's rose below the first (B over G), skin above the second
 SEAM_DEPTH = 0.002         # m: the graft at most this far under a see-through face (deeper, it showed as a pocket)
-BACK_GLOW, BACK_HOPS = 0.35, 20   # the model's back within BACK_HOPS edges of the cut: its texture glowing this much
+BACK_GLOW, BACK_HOPS = 0.8, 20    # the model's back within BACK_HOPS edges of the cut glows this much in its arms' skin
+# colour (in its texture's, the bra's undersides and brown texels showed as dark triangles beside the straps)
 RIM = dict(x=0.10, y=(-0.05, 0.07), z=(1.14, 1.29), off=0.008, near=0.02)
 # m, the model at rest (|x| over x): its kept surface here within `near` of the cut or standing more than `off` off our
 # torso, joined to the cut, is its arm's root fused to its side: the bra's rim round it (~2 cm out) and the walls of the
@@ -287,13 +288,12 @@ def _paint_panel(mat, P, Fs, Us, limb, color):
     nt.links.new(next(o for o in mix.outputs if o.type == "RGBA"), bsdf.inputs["Base Color"])
     return img
 
-def _back(mat):
-    """The model's material near its cut (`armback`): its back glows dimly in its colour (the bra's edges stand off our
-    shoulder, and past them the model's unlit inside showed black)."""
+def _back(mat, color):
+    """The model's material near its cut (`armback`): its back glows in its arms' skin colour (linear; the bra's edges
+    stand off our shoulder, and past them the model's unlit inside showed black)."""
     nt = mat.node_tree
     if "ArmBackMix" in nt.nodes: return
     out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"); src = out.inputs["Surface"].links[0].from_socket
-    tex = next(n for n in nt.nodes if n.type == "TEX_IMAGE")
     a = nt.nodes.new("ShaderNodeAttribute"); a.attribute_name = "armback"
     near = nt.nodes.new("ShaderNodeMath"); near.operation = "GREATER_THAN"; near.inputs[1].default_value = 0.5
     nt.links.new(a.outputs["Fac"], near.inputs[0])
@@ -301,7 +301,7 @@ def _back(mat):
     on = nt.nodes.new("ShaderNodeMath"); on.operation = "MULTIPLY"
     nt.links.new(geo.outputs["Backfacing"], on.inputs[0]); nt.links.new(near.outputs[0], on.inputs[1])
     glow = nt.nodes.new("ShaderNodeEmission"); glow.inputs["Strength"].default_value = BACK_GLOW
-    nt.links.new(tex.outputs["Color"], glow.inputs["Color"])
+    glow.inputs["Color"].default_value = (*color, 1.0)
     back = nt.nodes.new("ShaderNodeMixShader"); back.name = "ArmBackMix"
     nt.links.new(on.outputs[0], back.inputs[0]); nt.links.new(src, back.inputs[1]); nt.links.new(glow.outputs[0], back.inputs[2])
     nt.links.new(back.outputs[0], out.inputs["Surface"])
@@ -563,7 +563,7 @@ def finish(ob, r, g, Wv, names, log=print):
     m = ob.modifiers.new("ArmCut", "MASK"); m.vertex_group = "ArmCut"; m.invert_vertex_group = True   # (the group first)
     near_cut = _grow(adj, cut_all, ~cut_all, BACK_HOPS)[inv].astype(np.float32)
     me.attributes.new("armback", "FLOAT", "POINT").data.foreach_set("value", near_cut)
-    _back(ob.active_material)
+    _back(ob.active_material, hero_arm)
     me.attributes.new("seamskin", "FLOAT", "FACE").data.foreach_set("value", seam_f.astype(np.float32))
     _seam_skin(ob.active_material)
     log("arms: kept for want of the graft %d" % int(bare[inv].sum()))

@@ -531,7 +531,7 @@ def warrior2():
     ik("arm.L", (shL.x + 0.62, shL.y, shL.z + 0.01), (shL.x + 0.25, shL.y + 0.3, shL.z - 0.1))
     ik("arm.R", (shR.x - 0.62, shR.y, shR.z + 0.01), (shR.x - 0.25, shR.y + 0.3, shR.z - 0.1))
     aim_hand("L", (shL.x + 0.9, shL.y, shL.z), (0, 0, -1)); aim_hand("R", (shR.x - 0.9, shR.y, shR.z), (0, 0, -1))   # palms down
-    relax_hands(WARRIOR2_FINGERS, 0.0)     # long, slightly parted fingers (the rest pose's read as mittens at the arm's end)
+    relax_hands(*WARRIOR2_FINGERS)         # long, straight fingers (the rest pose's read as mittens at the arm's end)
     for s_ in ("L", "R"): level_thumb(s_)  # palms down: the rest pose's thumb hung 45 degrees under the hand (a crab's claw)
     twist("neck01", (0, 0, 1), 35); twist("head", (0, 0, 1), 30)   # gaze over the front (left) hand
     ground()
@@ -603,7 +603,8 @@ TRIANGLE = dict(head=(0.985, -0.1, 0.12), shin=(0.12, 0.5), palm=0.018, look=-38
 # line where they can be; palm: the hand bone this far in front of the shin's surface; look: head turn toward the top
 # hand (deg); shin_curl: the lower hand's finger joints' flexion (joint, deg; at 10/25/15 the fingers clawed into the
 # leggings); back_foot: the back foot's heading
-WARRIOR2_FINGERS = 0.15
+WARRIOR2_FINGERS = (-0.35, 0.2, 1.2)   # warrior II: relax_hands' curl, thumb and together: the fingers reaching out straight
+                                       # (at curl 0.15 and the thumb's 0 the hands hung limp at the arms' ends)
 BACK_FOOT = (0.62, -1.0)   # warrior II's back foot heading: turned in ~32 degrees (at 15 and 24 it pointed at the
                            # front camera, foreshortened to its toes, and read as standing on tiptoe; at 40 it pointed at
                            # the front foot, a lunge's back foot)

@@ -64,6 +64,11 @@ PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, cut=1.64, keep=(0.6, 0.9, 1.0), 
 # shell of its own, apart from the scalp, and goes whole; `keep`: how much each bone keeps the
 # direction it hangs in at rest (0 = carried by the head, 1 = keeps its world direction); `margin`: off the body;
 # `soft`: within this of the floor a bone bends away from the body
+LOCKS = dict(x=(0.035, 0.11), below=0.01, ramp=0.03, keep=0.85, margin=0.004, min_verts=100)
+# the side locks: hair hanging beside the face (|x| off the skull's centre within `x`, m), in front of the skull centre,
+# from `below` under the eyes down. A bone each (lock.L/R) from their top to their ends takes their head weight, ramped
+# in over `ramp`; in every pose it turns `keep` of the way toward the direction it hangs in at rest, its tail `margin`
+# off the body (upside down in downward dog, they stood up off the temples like antennae)
 REST_CURL = 1.0             # the rest fingers are relax_hands(REST_CURL) fingers (the hand was fitted in that pose)
 
 
@@ -104,7 +109,7 @@ def restore_old_rest():
     if r.get("model") != NAME: return False
     _set_rest(r, c["old_rest"])
     eb = _edit(r)
-    for b in [b for b in eb if b.name.startswith("ponytail")]: eb.remove(b)
+    for b in [b for b in eb if b.name.startswith("ponytail") or b.name.startswith("lock.")]: eb.remove(b)
     bpy.ops.object.mode_set(mode="OBJECT")
     for n in r.get("old_parts", []):
         o = bpy.data.objects.get(n)
@@ -420,6 +425,34 @@ def _paint_pits(ob, zb, log=print):
     log("pits", stats)
 
 
+
+BRA_CLEAN = dict(passes=6, z=(0.95, 1.50), width=0.12, reach=0.35)
+# the bra's edge, filled in: its texel mask (per vertex) smoothed `passes` over the welded surface between z[0] and z[1]
+# (m, at rest); inside its 0.5 contour (`width`: the soft share of the field across it) every texel is the bra's, on
+# faces within `reach` of it
+
+def _fill_bra_edge(ob, log=print):
+    """The texture's bra edge is the AI's: notched at its texels, with pale fringes and brown specks along it (frayed
+    straps and necklines up close). Inside a smooth contour on the surface the texels that are not the bra's take its
+    colour. Only filled, never cut back: the arms' cut runs up to the bra's texels (smoothed both ways, the right strap
+    came apart from the racerback and the cut ran through it over the whole body). Before the racerback and the pits are
+    painted: their edges are drawn clean, and their shaded rose is not all the bra's by its texels."""
+    img, px, V, Nn, lv, uv, c = _texture(ob); h, w = px.shape[:2]; B = BRA_CLEAN
+    bra, skin = _labels(c); first, inv = _weld(V); n = len(first)
+    t = inv[lv]; e = np.unique(np.sort(np.r_[t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]], 1), axis=0); e = e[e[:, 0] != e[:, 1]]
+    deg = np.maximum(np.bincount(e.ravel(), minlength=n), 1).astype(float)
+    f = np.bincount(inv, bra.astype(float), n) / np.maximum(np.bincount(inv, minlength=n), 1)
+    f = _smooth(f[:, None], e, deg, B["passes"])[:, 0][inv]
+    zone = (V[:, 2] > B["z"][0]) & (V[:, 2] < B["z"][1]); fv = f[lv]
+    faces = np.nonzero(zone[lv].all(1) & (fv.max(1) > 0.5 - B["reach"]) & (fv.min(1) < 0.5 + B["reach"]))[0]
+    cb = np.median(c[bra & zone & (f > 0.9)], 0); X = np.c_[V, f]; filled = 0
+    for k, ix, iy, Q in _face_texels(faces, X, lv, uv, w, h):
+        cov = np.clip((Q[:, 3] - 0.5) / B["width"] + 0.5, 0, 1)
+        old = px[iy, ix, :3]; cov = cov * ~_labels(old)[0]
+        px[iy, ix, :3] = old * (1 - cov[:, None]) + cb * cov[:, None]; filled += int((cov > 0.5).sum())
+    img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
+    log("bra edge", {"faces": len(faces), "filled": filled, "bra": np.round(cb, 3).tolist()})
+
 # ------------------------------------------------------------------ 2. joint targets
 def _slice_centre(V, z, guess, radius, dz=0.003):
     m = (np.abs(V[:, 2] - z) < dz) & (np.hypot(V[:, 0] - guess[0], V[:, 1] - guess[1]) < radius)
@@ -698,6 +731,24 @@ def _ponytail(U, hw, C, neck_z, e):
         best[m] = dist[m]; sv[m] = acc[i] + u[m] * seg[i]
     return pf, Q, idx, sv, L
 
+def _locks(U, hw, pf, Wm, hcol, order, ctx, e):
+    """The side locks (LOCKS): per side the largest such piece of hair; its head weight goes to lock.<side>, ramped in
+    from its top. Returns (side, top, end) per lock found."""
+    C = ctx["skull"]; ax = np.abs(U[:, 0] - C[0]); out = []
+    lab = _components((hw > 0.5) & (pf < 0.5) & (U[:, 2] < ctx["eye_z"] - LOCKS["below"]) & (U[:, 1] < C[1])
+                      & (ax > LOCKS["x"][0]) & (ax < LOCKS["x"][1]), e)
+    for s_, sg in SIDES:
+        best = None
+        for c_ in np.unique(lab[lab >= 0]):
+            m = lab == c_
+            if m.sum() >= LOCKS["min_verts"] and sg * (U[m, 0].mean() - C[0]) > 0 and (best is None or m.sum() > best.sum()): best = m
+        if best is None: continue
+        i = np.nonzero(best)[0]; P = U[i]; top, end = P[:, 2].max(), P[:, 2].min()
+        p = np.clip((top - P[:, 2]) / LOCKS["ramp"], 0, 1) * Wm[i, hcol]
+        Wm[i, hcol] -= p; Wm[i, order.index("lock." + s_)] += p
+        out.append((s_, P[P[:, 2] > top - 0.006].mean(0), P[P[:, 2] < end + 0.006].mean(0)))
+    return out
+
 # ------------------------------------------------------------------ 4b. fingers
 HAND_POW = 12               # hand weights ~ (nearest bone distance / bone distance) ** HAND_POW
 
@@ -738,9 +789,9 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     keep = {n for segs in ctx["hands"].values() for n, _, _ in segs}
     live = np.nonzero((W.max(0) > 1e-4) | np.array([n in keep for n in order]))[0]
     W = W[:, live]; order = [order[j] for j in live]; hcol = order.index("head")
-    Wm = np.zeros((nU, len(order) + PONY["bones"]), np.float32)
+    Wm = np.zeros((nU, len(order) + PONY["bones"] + 2), np.float32)
     for k in range(3): Wm[:, :len(order)] += W[tris[tri_of, k]] * bar[:, k:k + 1].astype(np.float32)
-    order = order + ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])]
+    pcol = len(order); order = order + ["ponytail%02d" % (i + 1) for i in range(PONY["bones"])] + ["lock.L", "lock.R"]
     # each thigh moves only with its own leg: the model's thighs nearly touch at the crotch (1.5-2 cm), so inner-thigh
     # vertices found the other leg's proxy surface and were dragged after it (a fin hanging from the crotch)
     col = {n: j for j, n in enumerate(order)}
@@ -765,7 +816,8 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     t = np.clip((sv - mids[0]) / (L / nb), 0, nb - 1); i0 = np.floor(t).astype(int); fr = t - i0; i1 = np.minimum(i0 + 1, nb - 1)
     share[np.arange(len(idx)), i0] += 1 - fr; share[np.arange(len(idx)), i1] += fr
     p = pf[idx][:, None] * Wm[idx, hcol:hcol + 1]
-    Wm[idx, hcol] -= p[:, 0]; Wm[idx, -nb:] += p * share
+    Wm[idx, hcol] -= p[:, 0]; Wm[idx, pcol:pcol + nb] += p * share
+    locks = _locks(U, hw, pf, Wm, hcol, order, ctx, e)
     # smooth over the model's surface (welded)
     deg = np.bincount(e.ravel(), minlength=nU).astype(np.float32)
     Ws = _smooth(Wm, e, deg, SMOOTH)
@@ -795,7 +847,7 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
         Ws[bi] = (1 - bm[bi, None]) * Ws[bi] + bm[bi, None] * T_
     top = np.argsort(-Ws, 1)[:, :MAX_INFL]; keep = np.zeros_like(Ws, bool); np.put_along_axis(keep, top, True, 1)
     Ws = np.where(keep & (Ws > 0.004), Ws, 0); Ws /= np.maximum(Ws.sum(1, keepdims=True), 1e-9)
-    return Ws[inv], order, Q, {"verts": nU, "flipped": flipped, "hair": int((hw > 0.5).sum()), "ponytail": int((pf > 0.5).sum()),
+    return Ws[inv], order, Q, locks, {"verts": nU, "flipped": flipped, "hair": int((hw > 0.5).sum()), "ponytail": int((pf > 0.5).sum()),
                                "ponytail_len_m": round(float(L), 3), "band_verts": int(len(m)),
                                "dist_mm_p50": round(float(np.median(dist)) * 1000, 1),
                                "dist_mm_p50_below_neck": round(float(np.median(dist[U[:, 2] < ctx["neck_z"]])) * 1000, 1),
@@ -844,7 +896,7 @@ def build(log=print):
     if "ours" not in c: _measure_ours(c, parts)
     _save(c)
     ob = import_model(); ob.hide_render = False
-    Mmp = _place(ob, c); _save(c); _smooth_leggings(ob, log)
+    Mmp = _place(ob, c); _save(c); _smooth_leggings(ob, log); _fill_bra_edge(ob, log)
     zb = _paint_racerback(ob, log); ob["band_top"] = float(zb); _paint_pits(ob, zb, log)
     V = _co(ob.data); Vn = np.empty(len(ob.data.vertices) * 3); ob.data.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
     T = _targets(c, Mmp, V)
@@ -883,6 +935,7 @@ def build(log=print):
     head_bones = _group(r, "head")
     hh, ht = new["head"][0], new["head"][1]
     ctx = {"neck_z": Sn[2], "neck_y": hh.y, "waist_z": float(Hn[2] + 0.18), "chin_z": float((Mmp[9][2] + Mmp[10][2]) / 2 - 0.045),
+           "eye_z": float((Mmp[2][2] + Mmp[5][2]) / 2),
            "skull": np.array(hh + (ht - hh) * 0.4),
            "pits": [(np.array([sg * (Sn[0] - PIT[0][0]), Sn[1] + PIT[0][1], Sn[2] - PIT[0][2]]), np.array(PIT[1]))
                     for s, sg in SIDES],
@@ -892,7 +945,7 @@ def build(log=print):
     log("ctx", {k: (np.round(v, 3).tolist() if isinstance(v, np.ndarray) else v) for k, v in ctx.items()
                 if k not in ("pits", "hands")},
         "mouth", np.round(Mmp[9], 3).tolist())
-    Wv, names, Q, info = _transfer(ob, X, Np, tris, W, order, head_bones, ctx)
+    Wv, names, Q, locks, info = _transfer(ob, X, Np, tris, W, order, head_bones, ctx)
     log("transfer", info)
     # the rest pose becomes the model's; the ponytail chain hangs from the head
     mhpose.reset(); Mi = r.matrix_world.inverted(); R3 = Mi.to_3x3()
@@ -903,6 +956,9 @@ def build(log=print):
     for i in range(PONY["bones"]):
         b = eb.new("ponytail%02d" % (i + 1)); b.head = Mi @ Vector(Q[i]); b.tail = Mi @ Vector(Q[i + 1])
         b.align_roll(R3 @ Vector((1, 0, 0))); b.parent = parent; b.use_deform = True; parent = b
+    for s_, h, t in locks:
+        b = eb.new("lock." + s_); b.head = Mi @ Vector(h); b.tail = Mi @ Vector(t)
+        b.align_roll(R3 @ Vector((1, 0, 0))); b.parent = eb["head"]; b.use_deform = True
     bpy.ops.object.mode_set(mode="OBJECT")
     _write_groups(ob, Wv, names)
     for m in list(ob.modifiers): ob.modifiers.remove(m)
@@ -1060,4 +1116,31 @@ def on_pose():
         pb.matrix = Matrix.Translation(hp) @ q.to_matrix().to_4x4() @ Matrix.Translation(-hp) @ pb.matrix
         bpy.context.view_layer.update()
         moved.append(round(math.degrees(rigid.angle(d)), 1))
-    return {"twist": twist, "ponytail_deg": moved, "pushes": pushes}
+    return {"twist": twist, "ponytail_deg": moved, "pushes": pushes, "locks_deg": _hang_locks(r)}
+
+def _hang_locks(r):
+    """LOCKS: each side lock turns `keep` of the way from where the head carries it toward the direction it hangs in at
+    rest; nearly opposite (upside down), it swings out sideways, away from the head (round the head's own axis it went
+    through the face or the ear), its tail `margin` off the body."""
+    names = [n for n in ("lock.L", "lock.R") if n in r.pose.bones]
+    if not names: return []
+    for n in names: r.pose.bones[n].matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+    bvh = _body_bvh(names); Mr = r.matrix_world; Ri = Mr.inverted().to_3x3(); skull = _skull(r); out = []
+    for n in names:
+        pb = r.pose.bones[n]; b = r.data.bones[n]; head = Mr @ pb.head; L = b.length
+        rigid = (Mr.to_3x3() @ pb.y_axis).normalized(); rest = (Mr.to_3x3() @ b.matrix_local.col[1].xyz).normalized()
+        ang = rigid.angle(rest); axis = rigid.cross(rest)
+        if ang > math.radians(150):
+            o = head - skull; o = o - rigid * o.dot(rigid); axis = rigid.cross(o)
+        d = Quaternion(axis.normalized(), LOCKS["keep"] * ang) @ rigid if ang > 1e-4 and axis.length > 1e-9 else rigid
+        tail = head + d * L
+        for _ in range(3):
+            c, co, nrm = _clearance(bvh, tail)
+            if co is None or c >= LOCKS["margin"] - 1e-4: break
+            tail = co + nrm * LOCKS["margin"]; tail = head + (tail - head).normalized() * L
+        d = (tail - head).normalized(); q = pb.y_axis.normalized().rotation_difference((Ri @ d).normalized())
+        hp = pb.head.copy()
+        pb.matrix = Matrix.Translation(hp) @ q.to_matrix().to_4x4() @ Matrix.Translation(-hp) @ pb.matrix
+        bpy.context.view_layer.update(); out.append(round(math.degrees(rigid.angle(d)), 1))
+    return out
