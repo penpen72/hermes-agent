@@ -65,12 +65,14 @@ RIM = dict(x=0.10, y=(-0.05, 0.07), z=(1.14, 1.29), off=0.008, near=0.02)
 # hole round the arm (wound inward: they showed their dark backs). Raised, the arm drew them out as tongues and spikes of
 # bra and skin over the armholes; they go too, our torso under them carrying the bra (PANEL)
 PANEL = dict(x=0.085, y=(-0.08, 0.09), z=1.12, paint=1.05, front=(-0.03, 1.265), back=(0.05, 1.215), feather=0.003,
-             margin=0.015, size=2048)
+             margin=0.015, hump=0.035, size=2048)
 # the bra's side panel on our torso under the arm (the model has none: its arm is fused there), in the graft's texture
 # (|x| over x, y within y, above z; painted, and off the arm's weights, down to `paint`: our torso below z there showed
 # as notches of skin at the band): below the armhole, a line from the model's bra edge in front of the arm (`front`,
 # y z) to the one behind it (`back`), `feather` soft; our arm's own skin stays. Those points, and our torso up to
-# `margin` above the line, lose the arm's weights (on ours the panel stretched up the raised arm, as the model's did)
+# `margin` above the line, lose the arm's weights (on ours the panel stretched up the raised arm, as the model's did).
+# Painted, the line rises `hump` m between its ends (a half sine): the armpit's skin above the plain line, drawn out
+# by the arms overhead, read as a tongue of skin torn into the bra's side (downward dog)
 COVER = (0.03, 0.01)   # m: our point is under the model's kept surface when a ray along its normal meets a kept face
 # first within COVER[0] outward or COVER[1] inward (by its nearest vertex alone, our torso under the arm, in the model's
 # hole round its fused arm, counted as under the bra's rim beside it: it was pulled onto it and cut away as deep)
@@ -240,14 +242,14 @@ def _rim(U, adj, cut, g, sg):
         off[i] = (co is not None and (q - co) @ n > RIM["off"]) or (len(ci) > 0 and kc.find(U[i])[2] < RIM["near"])
     return _grow(adj, cut, off) & ~cut
 
-def _z_arm(y):
+def _z_arm(y, hump=0.0):
     (y0, z0), (y1, z1) = PANEL["front"], PANEL["back"]; t = np.clip((y - y0) / (y1 - y0), 0, 1)
-    return z0 + t * t * (3 - 2 * t) * (z1 - z0)
+    return z0 + t * t * (3 - 2 * t) * (z1 - z0) + hump * np.sin(np.pi * t)
 
-def _panel(Q, limb, margin=0.0, z=PANEL["paint"]):
+def _panel(Q, limb, margin=0.0, z=PANEL["paint"], hump=0.0):
     """0..1 per point (the left side's frame): the bra's side panel on our torso (PANEL)."""
     box = (Q[:, 0] > PANEL["x"]) & (Q[:, 1] > PANEL["y"][0]) & (Q[:, 1] < PANEL["y"][1]) & (Q[:, 2] > z)
-    return (box * np.clip((_z_arm(Q[:, 1]) + margin - Q[:, 2]) / PANEL["feather"] + 0.5, 0, 1)
+    return (box * np.clip((_z_arm(Q[:, 1], hump) + margin - Q[:, 2]) / PANEL["feather"] + 0.5, 0, 1)
             * np.clip((0.6 - limb) / 0.2, 0, 1))
 
 def _paint_panel(mat, P, Fs, Us, limb, color):
@@ -265,7 +267,7 @@ def _paint_panel(mat, P, Fs, Us, limb, color):
     tris, tuv = np.array(tris), np.array(tuv)
     near = (P[tris, 0].max(1) > PANEL["x"] - 0.02) & (P[tris, 2].max(1) > PANEL["paint"])
     for f, ix, iy, Q in _fm()._face_texels(np.nonzero(near)[0], X, tris, tuv, n, n):
-        m[iy, ix] = np.maximum(m[iy, ix], _panel(Q[:, :3], Q[:, 3])); hit[iy, ix] = True
+        m[iy, ix] = np.maximum(m[iy, ix], _panel(Q[:, :3], Q[:, 3], hump=PANEL["hump"])); hit[iy, ix] = True
     for _ in range(4):                                    # past the islands' edges (filtering pulled skin in at seams)
         g_ = np.zeros_like(m); c_ = np.zeros_like(m)
         for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
