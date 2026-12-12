@@ -58,7 +58,9 @@ BRA_SOFT = 20               # smoothing passes over the bra texel mask (its edge
 BRA_EDGE = (0.04, 0.3)      # ... and the ramp on it: the torso-only zone reaches ~1.5 cm past the bra's edge, so a raised
                             # arm stretches plain armpit skin (stretched, the jagged rose-to-skin edge streaked)
 CROTCH_MID = 0.004         # m: off the midline, a vertex takes no weight from the other leg
-GROIN = ((0.03, 0.0, 0.07), (0.07, 0.10, 0.08))  # groin ellipsoid: centre offset in from/below the hip joint, radii
+GROIN = ((0.035, -0.025, 0.07), (0.075, 0.12, 0.09))  # groin ellipsoid: centre offset in from/below the hip joint,
+# radii (reaching the crotch's front: there the pelvis's weights met the thigh's within 2 cm, a flap under the bent
+# thigh in tree, a spike under the front thigh in warrior II)
 PONY = dict(bones=3, y=(0.095, 0.12), top=1.70, cut=1.64, keep=(0.6, 0.9, 1.0), margin=0.035, soft=0.08)
 # ponytail: hair this far behind the skull centre (m, blend) is the ponytail; below `cut` (m, under the tie) it is a
 # shell of its own, apart from the scalp, and goes whole; `keep`: how much each bone keeps the
@@ -315,6 +317,33 @@ def _smooth_leggings(ob, log=print):
     d = np.linalg.norm(X - U, axis=1)[leg]
     log("leggings smoothed", int(leg.sum()), "verts, moved mm p50 %.2f p99 %.2f" % (np.median(d) * 1e3, np.percentile(d, 99) * 1e3))
 
+SEAMS = dict(below=0.97, radius=6, drop=0.035)
+# the leggings' stitched seams (thin dark lines in the texture, a few texels wide), below the waistband's line (`below`
+# m, at rest): texels `drop` darker than the cloth's mean round them (a box `radius` texels out) are lifted to it. Bent
+# over the hip in downward dog the side seam and the waistband's met as a dark zigzag. (Against a grey closing the
+# cloth's own grain read as darker: 60% of it lifted, the leggings blotched pale.)
+
+def _box(a, r):
+    """Box sum of a 2D array over (2r+1)^2 texels."""
+    for ax in (0, 1):
+        cs = np.cumsum(np.pad(a, [(r + 1, r) if k == ax else (0, 0) for k in range(2)]), axis=ax)
+        hi = [slice(None)] * 2; lo = [slice(None)] * 2; hi[ax] = slice(2 * r + 1, None); lo[ax] = slice(0, -(2 * r + 1))
+        a = cs[tuple(hi)] - cs[tuple(lo)]
+    return a
+
+def _plain_leggings(ob, log=print):
+    img, px, V, Nn, lv, uv, c = _texture(ob); h, w = px.shape[:2]; S = SEAMS
+    mx = c.max(1); dark = (mx < LEGGINGS["value"]) & (c[:, 2] >= c[:, 0] * 0.95) & ((mx - c.min(1)) < 0.4 * mx)
+    faces = np.nonzero((V[lv][:, :, 2].max(1) < S["below"]) & dark[lv].all(1))[0]
+    mask = np.zeros((h, w), bool)
+    for _, ix, iy, _q in _face_texels(faces, V, lv, uv, w, h): mask[iy, ix] = True
+    lum = px[..., :3].mean(2).astype(np.float64)
+    ref = _box(np.where(mask, lum, 0.0), S["radius"]) / np.maximum(_box(mask.astype(np.float64), S["radius"]), 1e-9)
+    line = mask & (ref - lum > S["drop"]) & (lum > 1e-4)
+    px[line, :3] *= (ref[line] / lum[line])[:, None]
+    img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
+    log("leggings seams", {"faces": len(faces), "texels": int(mask.sum()), "lifted": int(line.sum())})
+
 RACERBACK = dict(strap=0.013, column=0.018, junction=0.40, feather=0.0008, into=0.03)
 # m: the straps' and the centre column's half widths; junction: where the straps meet, as a share of the way from the
 # band's top up to the shoulder patches' tips; feather: the edge's soft width; into: the straps run on this far past
@@ -426,10 +455,11 @@ def _paint_pits(ob, zb, log=print):
 
 
 
-BRA_CLEAN = dict(passes=6, z=(0.95, 1.50), width=0.12, reach=0.35)
+BRA_CLEAN = dict(passes=6, z=(0.95, 1.43), width=0.12, reach=0.35)
 # the bra's edge, filled in: its texel mask (per vertex) smoothed `passes` over the welded surface between z[0] and z[1]
 # (m, at rest); inside its 0.5 contour (`width`: the soft share of the field across it) every texel is the bra's, on
-# faces within `reach` of it
+# faces within `reach` of it. z[1] below the chin: the lips' rose reads as the bra's by its texels (filled, their
+# paler texels took the bra's colour: purple-grey blotches on the lower lip)
 
 def _fill_bra_edge(ob, log=print):
     """The texture's bra edge is the AI's: notched at its texels, with pale fringes and brown specks along it (frayed
@@ -452,6 +482,71 @@ def _fill_bra_edge(ob, log=print):
         px[iy, ix, :3] = old * (1 - cov[:, None]) + cb * cov[:, None]; filled += int((cov > 0.5).sum())
     img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
     log("bra edge", {"faces": len(faces), "filled": filled, "bra": np.round(cb, 3).tolist()})
+
+
+BRA_REDRAW = dict(z=(0.95, 1.43), band=(0.02, 0.98), voxel=0.002, sigma=0.0035, soft=0.15, cvoxel=0.004, csigma=0.006)
+# the bra's edge redrawn both ways: each texel's bra (1) or skin (0) vote, blurred over its neighbours on the body in 3D
+# (Gaussian `sigma` m on a `voxel` grid: across the texture's seams too; mm-wide straps survive, mm-sized notches,
+# flecks and fringes do not), sets its side; `soft`, the share of the blurred field across the drawn edge. Only where
+# the field is mixed (`band`): the bra's seams and the skin's creases away from the edge stay. Texels changing side
+# take their new side's colour there (`csigma` blur of its texels' colours on a `cvoxel` grid)
+
+def _blur3(G, s):
+    """Separable Gaussian blur of a 3D grid (s: sigma in cells; the grid carries zero margins of 3 sigma)."""
+    r = max(1, int(np.ceil(3 * s))); k = np.exp(-0.5 * (np.arange(-r, r + 1) / s) ** 2); k /= k.sum()
+    for ax in range(3):
+        out = np.zeros_like(G)
+        for i, kk in zip(range(-r, r + 1), k): out += kk * np.roll(G, i, ax)
+        G = out
+    return G
+
+def _trilinear(G, X):
+    """G sampled at fractional cell coordinates X (n, 3)."""
+    i = np.floor(X).astype(int); t = X - i; out = 0.0
+    for dx in (0, 1):
+        for dy in (0, 1):
+            for dz in (0, 1):
+                wgt = (t[:, 0] if dx else 1 - t[:, 0]) * (t[:, 1] if dy else 1 - t[:, 1]) * (t[:, 2] if dz else 1 - t[:, 2])
+                out = out + wgt * G[i[:, 0] + dx, i[:, 1] + dy, i[:, 2] + dz]
+    return out
+
+def _clean_bra_edge(ob, log=print):
+    """The bra's edge in the texture, frayed by the AI (notches, pale fringes, orange and brown flecks along the straps
+    and the band's top, mm-sized bra shards in the skin) and by the painted panels meeting it, redrawn as one smooth,
+    anti-aliased line (BRA_REDRAW). After the arms' cut: that runs up to the bra's texels as the AI drew them (cut back
+    on the surface graph, the straps came apart and the cut ran through them)."""
+    img, px, V, Nn, lv, uv, c = _texture(ob); h, w = px.shape[:2]; B = BRA_REDRAW
+    bra, skin = _labels(c); first, inv = _weld(V); n = len(first)
+    t = inv[lv]; e = np.unique(np.sort(np.r_[t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]], 1), axis=0); e = e[e[:, 0] != e[:, 1]]
+    deg = np.maximum(np.bincount(e.ravel(), minlength=n), 1).astype(float)
+    f = np.bincount(inv, bra.astype(float), n) / np.maximum(np.bincount(inv, minlength=n), 1)
+    f = _smooth(f[:, None], e, deg, BRA_CLEAN["passes"])[:, 0][inv]; fv = f[lv]
+    zone = (V[:, 2] > B["z"][0]) & (V[:, 2] < B["z"][1])
+    faces = np.nonzero(zone[lv].all(1) & (fv.max(1) > 0.01) & (fv.min(1) < 0.99))[0]
+    IX, IY, Q = [], [], []
+    for _, ix, iy, q in _face_texels(faces, V, lv, uv, w, h): IX.append(ix); IY.append(iy); Q.append(q)
+    IX, IY, Q = np.concatenate(IX), np.concatenate(IY), np.concatenate(Q)
+    _, k = np.unique(IY * w + IX, return_index=True); IX, IY, Q = IX[k], IY[k], Q[k]
+    col = px[IY, IX, :3].astype(np.float64); b, s = _labels(col)
+    def grid(cell, sig):
+        lo = Q.min(0) - 3 * sig - cell; dims = np.ceil((Q.max(0) + 3 * sig + cell - lo) / cell).astype(int) + 2
+        X = (Q - lo) / cell; cid = np.ravel_multi_index(np.round(X).astype(int).T, dims)
+        def splat(val): return _blur3(np.bincount(cid, val, dims.prod()).reshape(dims), sig / cell)
+        return X, splat
+    X, splat = grid(B["voxel"], B["sigma"])
+    wv = _trilinear(splat((b | s).astype(float)), X); L = _trilinear(splat(b.astype(float)), X) / np.maximum(wv, 1e-9)
+    Xc, splat_c = grid(B["cvoxel"], B["csigma"])
+    def local(m):                                   # each texel's neighbourhood colour among texels of mask m
+        cnt = _trilinear(splat_c(m.astype(float)), Xc)
+        out = np.stack([_trilinear(splat_c(col[:, j] * m), Xc) for j in range(3)], 1) / np.maximum(cnt, 1e-9)[:, None]
+        return np.where((cnt > 0.05)[:, None], out, np.median(col[m], 0))
+    a = np.clip((L - 0.5) / B["soft"] + 0.5, 0, 1)
+    new = a[:, None] * np.where(b[:, None], col, local(b)) + (1 - a[:, None]) * np.where(s[:, None], col, local(s))
+    mod = (wv > 1e-3) & (L > B["band"][0]) & (L < B["band"][1])
+    px[IY[mod], IX[mod], :3] = new[mod]
+    img.pixels.foreach_set(px.ravel()); img.update(); img.pack()
+    log("bra clean", {"faces": len(faces), "texels": len(IX), "redrawn": int(mod.sum()),
+                      "to bra": int((mod & ~b & (a > 0.5)).sum()), "to skin": int((mod & b & (a < 0.5)).sum())})
 
 # ------------------------------------------------------------------ 2. joint targets
 def _slice_centre(V, z, guess, radius, dz=0.003):
@@ -796,11 +891,13 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     # vertices found the other leg's proxy surface and were dragged after it (a fin hanging from the crotch)
     col = {n: j for j, n in enumerate(order)}
     _hand_weights(U, Wm, col, ctx["hands"])
-    for s_, sg in SIDES:
-        other = "R" if s_ == "L" else "L"; wrong = sg * U[:, 0] > CROTCH_MID
-        for n in ctx["legs"][other]:
-            if n in col and n[:-1] + s_ in col:
-                j, k = col[n], col[n[:-1] + s_]; Wm[wrong, k] += Wm[wrong, j]; Wm[wrong, j] = 0
+    def own_legs(Wx):
+        for s_, sg in SIDES:
+            other = "R" if s_ == "L" else "L"; wrong = sg * U[:, 0] > CROTCH_MID
+            for n in ctx["legs"][other]:
+                if n in col and n[:-1] + s_ in col:
+                    j, k = col[n], col[n[:-1] + s_]; Wx[wrong, k] += Wx[wrong, j]; Wx[wrong, j] = 0
+    own_legs(Wm)
     # hair follows the head: brown texels, or anything well off the body, above the chin or behind the neck (the
     # shadowed cleavage is hair-brown too: it turned with the head)
     zone = (U[:, 2] > ctx["chin_z"]) | ((U[:, 1] > ctx["neck_y"] + 0.03) & (U[:, 2] > ctx["neck_z"] - HAIR_LOW))
@@ -830,6 +927,7 @@ def _transfer(ob, Xp, Np, tris, W, order, head_bones, ctx):
     if len(m):
         sub = np.zeros(nU, bool); sub[m] = True; es = e[sub[e[:, 0]] | sub[e[:, 1]]]
         Ws = _smooth(Ws, es, np.maximum(np.bincount(es.ravel(), minlength=nU), 1).astype(np.float32), PIT_SMOOTH, f)
+        own_legs(Ws)                                 # the groins meet at the crotch's front: spread, not across it
     # the bra stays on the torso: its side panels, beside the armpit, took the arm's weights and stretched up with a
     # raised arm, the jagged edge between its rose and the armpit's skin (hidden under the arm in the model's texture)
     # dragged across the ribs as skin showing through the bra
@@ -896,7 +994,7 @@ def build(log=print):
     if "ours" not in c: _measure_ours(c, parts)
     _save(c)
     ob = import_model(); ob.hide_render = False
-    Mmp = _place(ob, c); _save(c); _smooth_leggings(ob, log); _fill_bra_edge(ob, log)
+    Mmp = _place(ob, c); _save(c); _smooth_leggings(ob, log); _plain_leggings(ob, log); _fill_bra_edge(ob, log)
     zb = _paint_racerback(ob, log); ob["band_top"] = float(zb); _paint_pits(ob, zb, log)
     V = _co(ob.data); Vn = np.empty(len(ob.data.vertices) * 3); ob.data.vertices.foreach_get("normal", Vn); Vn = Vn.reshape(-1, 3)
     T = _targets(c, Mmp, V)
@@ -964,6 +1062,7 @@ def build(log=print):
     for m in list(ob.modifiers): ob.modifiers.remove(m)
     ob.parent = r; ob.matrix_parent_inverse = r.matrix_world.inverted()
     full_arms.finish(ob, r, graft, Wv, names, log)           # the model's arms masked, MakeHuman's in their place
+    _clean_bra_edge(ob, log)                                 # after the cut: that runs up to the bra's own texels
     for o in (ob, bpy.data.objects[full_arms.NAME]): _bounce_grey(o.active_material)
     mod = ob.modifiers.new("Armature", "ARMATURE"); mod.object = r
     mod.use_deform_preserve_volume = False   # dual quaternions ballooned the shoulders into spheres with the arms up

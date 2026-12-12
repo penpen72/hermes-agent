@@ -39,7 +39,7 @@ CUT = dict(soft=10, level=0.4, armish=0.05, ring=1)
 # band, never the head's or neck's; `ring`: edges of it the model keeps along its border
 GRAFT = dict(over=0.025, near=0.04, depth=0.0006, conform=0.02, agree=0.5, smooth=6, snap=0.02, seal=0.03,
              behind=0.01, check=4, under=0.003, hide=0.01, hold=0.015, fade=0.06, tuck=0.015,
-             rim=0.012, rim_depth=0.0015)
+             rim=0.012, rim_depth=0.0015, bra_over=0.04)
 # m: our body joins the graft where the model is kept within `over` of the cut, and nowhere farther than `near` from
 # the model; under the kept model it lies `depth` below its skin; elsewhere it is drawn onto the model where that is
 # within `conform` and the normals agree (`agree`, cosine), that pull smoothed `smooth` passes over the graft. Within
@@ -52,14 +52,17 @@ GRAFT = dict(over=0.025, near=0.04, depth=0.0006, conform=0.02, agree=0.5, smoot
 # takes the model's weights (interpolated on its nearest face) up to `hold` along its surface from where it lies under
 # or inside the kept model or within 1 cm of the ring, fading to ours by `fade`: on our weights the graft's border left
 # the bra's edges in the poses (downward dog's shoulders slid over the bra). Under or inside the kept model it goes
-# farther than `tuck` from its edge (it came through the bra's sides in the poses).
+# farther than `tuck` from its edge (it came through the bra's sides in the poses). Under the bra it reaches `bra_over`
+# from the cut (at `over` its edge, notched at our faces, ran along the straps' edges: holes through to the bra's
+# inside behind the shoulder, seen as dark flecks beside the straps).
 BLEND = 0.03     # m into the cut over which its weights fade from the bra's to its own
 SMOOTH = dict(iterations=10, near=(0.01, 0.04), hand=1.5)   # the graft's corrective smooth: full beyond near[1] (m) from
 # the kept model, none within near[0]; hand weight times `hand` taken off
 SEAM_SKIN = (0.01, 0.05)   # linear G - B: the bra's rose below the first (B over G), skin above the second
 SEAM_DEPTH = 0.002         # m: the graft at most this far under a see-through face (deeper, it showed as a pocket)
-BACK_GLOW, BACK_HOPS = 0.8, 20    # the model's back within BACK_HOPS edges of the cut glows this much in its arms' skin
-# colour (in its texture's, the bra's undersides and brown texels showed as dark triangles beside the straps)
+HOLE = 0.012               # m: the graft within this of a border face the mask takes away (else it stays)
+BACK_GLOW, BACK_HOPS = 0.8, 20    # the model's back within BACK_HOPS edges of the cut glows this much (its arms' skin
+# or its bra's colour, by its texel: _back)
 RIM = dict(x=0.10, y=(-0.05, 0.07), z=(1.14, 1.29), off=0.008, near=0.02)
 # m, the model at rest (|x| over x): its kept surface here within `near` of the cut or standing more than `off` off our
 # torso, joined to the cut, is its arm's root fused to its side: the bra's rim round it (~2 cm out) and the walls of the
@@ -219,6 +222,10 @@ def _cut(U, adj, E, bra_v, Wu, names, band, log):
         kc.balance()
         close = np.zeros(len(U), bool); close[box] = [kc.find(U[v])[2] < GRAFT["over"] for v in box]
         near = _grow(adj, cut, close) & ~cut              # kept, within `over` of the cut and joined to it by such
+        lo, hi = U[cut].min(0) - GRAFT["bra_over"], U[cut].max(0) + GRAFT["bra_over"]
+        box = np.nonzero(((U > lo) & (U < hi)).all(1) & ~cut & bra)[0]
+        close = np.zeros(len(U), bool); close[box] = [kc.find(U[v])[2] < GRAFT["bra_over"] for v in box]
+        near |= _grow(adj, near, close) & ~cut            # and the bra's, within `bra_over`
         out[s] = {"cut": cut, "gone": cut & ~ring, "ring": ring | outer, "near": near}
         log("arms: cut", s, int(cut.sum()), "kept ring", int(ring.sum()), "near", int(near.sum()),
             "bbox", np.round(U[cut].min(0), 3).tolist(), np.round(U[cut].max(0), 3).tolist())
@@ -288,9 +295,11 @@ def _paint_panel(mat, P, Fs, Us, limb, color):
     nt.links.new(next(o for o in mix.outputs if o.type == "RGBA"), bsdf.inputs["Base Color"])
     return img
 
-def _back(mat, color):
-    """The model's material near its cut (`armback`): its back glows in its arms' skin colour (linear; the bra's edges
-    stand off our shoulder, and past them the model's unlit inside showed black)."""
+def _back(mat, color, bra):
+    """The model's material near its cut (`armback`): its back glows in its arms' skin colour, the bra's where its
+    texel is the bra's (SEAM_SKIN's ramp; linear colours). The bra's edges stand off our shoulder, and past them the
+    model's unlit inside showed black; in its texture's own colours, brown texels as dark triangles beside the straps;
+    all in skin, the bra's folds (its side in downward dog) showed pale slits."""
     nt = mat.node_tree
     if "ArmBackMix" in nt.nodes: return
     out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"); src = out.inputs["Surface"].links[0].from_socket
@@ -301,7 +310,17 @@ def _back(mat, color):
     on = nt.nodes.new("ShaderNodeMath"); on.operation = "MULTIPLY"
     nt.links.new(geo.outputs["Backfacing"], on.inputs[0]); nt.links.new(near.outputs[0], on.inputs[1])
     glow = nt.nodes.new("ShaderNodeEmission"); glow.inputs["Strength"].default_value = BACK_GLOW
-    glow.inputs["Color"].default_value = (*color, 1.0)
+    tex = next(n for n in nt.nodes if n.type == "TEX_IMAGE")
+    sep = nt.nodes.new("ShaderNodeSeparateColor"); nt.links.new(tex.outputs["Color"], sep.inputs[0])
+    gb = nt.nodes.new("ShaderNodeMath"); gb.operation = "SUBTRACT"
+    nt.links.new(sep.outputs[1], gb.inputs[0]); nt.links.new(sep.outputs[2], gb.inputs[1])
+    rp = nt.nodes.new("ShaderNodeMapRange"); rp.clamp = True
+    rp.inputs["From Min"].default_value, rp.inputs["From Max"].default_value = SEAM_SKIN
+    rp.inputs["To Min"].default_value, rp.inputs["To Max"].default_value = 1.0, 0.0
+    nt.links.new(gb.outputs[0], rp.inputs["Value"])
+    mc = nt.nodes.new("ShaderNodeMix"); mc.data_type = "RGBA"
+    a_, b_ = [i for i in mc.inputs if i.type == "RGBA"][:2]; a_.default_value = (*color, 1.0); b_.default_value = (*bra, 1.0)
+    nt.links.new(rp.outputs["Result"], mc.inputs[0]); nt.links.new(next(o for o in mc.outputs if o.type == "RGBA"), glow.inputs["Color"])
     back = nt.nodes.new("ShaderNodeMixShader"); back.name = "ArmBackMix"
     nt.links.new(on.outputs[0], back.inputs[0]); nt.links.new(src, back.inputs[1]); nt.links.new(glow.outputs[0], back.inputs[2])
     nt.links.new(back.outputs[0], out.inputs["Surface"])
@@ -491,6 +510,20 @@ def finish(ob, r, g, Wv, names, log=print):
     for u in np.nonzero(_grow(adj, ~cut_all, cut_all, GRAFT["check"]) & gone & ~pits)[0]:
         bare[u] = not behind(first[u], GRAFT["hide"], GRAFT["under"])
     bare &= ~rims; gone &= ~bare
+    # and the border faces the mask takes away where the graft does not lie within HOLE of every point (corners, edge
+    # midpoints, centre; either side): their vertices stay (our piece ends in notches at its faces, 1-2 cm, and the
+    # model's border was cut past them: slits beside the straps onto the bra's inside behind the shoulder)
+    for _ in range(4):
+        add = np.zeros(len(U), bool)
+        for k in np.nonzero(gone[tri].any(1) & (~gone[tri]).any(1))[0]:
+            X = U[tri[k]]; n = np.cross(X[1] - X[0], X[2] - X[0]); nn = np.linalg.norm(n)
+            if nn < 1e-12: continue
+            n = Vector(n / nn)
+            for q in np.r_[X, (X + np.roll(X, -1, 0)) / 2, X.mean(0, keepdims=True)]:
+                if bg.ray_cast(Vector(q) + n * HOLE, -n, 2 * HOLE)[0] is None: add[tri[k]] = True; break
+        add &= gone & ~rims & ~pits
+        if not add.any(): break
+        gone &= ~add; bare |= add
     # the model's weights across its cut fade from the bra's beside it (the nearest uncut vertex's) to its own over
     # BLEND m: the vertices of the cut it keeps (ring, bare skin) move with the bra (on its own weights, its arm fused to
     # its sides, they swung out with the arms as fins under the armpits), and the graft along the border, on this field,
@@ -563,7 +596,7 @@ def finish(ob, r, g, Wv, names, log=print):
     m = ob.modifiers.new("ArmCut", "MASK"); m.vertex_group = "ArmCut"; m.invert_vertex_group = True   # (the group first)
     near_cut = _grow(adj, cut_all, ~cut_all, BACK_HOPS)[inv].astype(np.float32)
     me.attributes.new("armback", "FLOAT", "POINT").data.foreach_set("value", near_cut)
-    _back(ob.active_material, hero_arm)
+    _back(ob.active_material, hero_arm, bra_col)
     me.attributes.new("seamskin", "FLOAT", "FACE").data.foreach_set("value", seam_f.astype(np.float32))
     _seam_skin(ob.active_material)
     log("arms: kept for want of the graft %d" % int(bare[inv].sum()))
